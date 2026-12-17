@@ -17,6 +17,7 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <button id="collapseHeaderBtn" class="icon-btn" type="button" aria-expanded="true" aria-label="Свернуть или развернуть шапку" title="Свернуть шапку">▲</button>
         <button id="focusAiBtn" class="icon-btn" type="button" aria-label="Открыть вкладку выбранного ИИ" title="Открыть вкладку ИИ">↗</button>
         <button id="toggleOverlayBtn" class="icon-btn" type="button" aria-label="Открыть или скрыть плавающую панель поверх страницы" title="Плавающая панель поверх страницы">◱</button>
         <button id="newChatBtn" class="icon-btn" type="button" aria-label="Начать новый чат" title="Новый чат">↺</button>
@@ -24,7 +25,8 @@
       </div>
     </header>
 
-    <section class="controls-bar" aria-label="Провайдер и источник контекста">
+    <div id="collapsibleDeck" class="collapsible-deck">
+      <section class="controls-bar" aria-label="Провайдер и источник контекста">
       <div class="provider-row">
         <label class="sr-only" for="providerSelect">ИИ-провайдер</label>
         <select id="providerSelect" class="select-provider"></select>
@@ -74,6 +76,7 @@
       </div>
       <pre id="contextPreviewBox" class="context-preview hidden" role="region" tabindex="0" aria-label="Предпросмотр извлечённого текста"></pre>
     </section>
+    </div>
 
     <section id="settingsPanel" class="settings-panel hidden" aria-label="Настройки, MCP и справка">
       <div class="settings-grid">
@@ -97,6 +100,18 @@
             </select>
           </label>
         </div>
+
+        <label class="field">
+          <span>Голос озвучки (TTS)</span>
+          <select id="ttsVoiceSelect">
+            <option value="auto">Авто (лучший Natural / Google / Microsoft)</option>
+          </select>
+        </label>
+
+        <label class="checkbox-field">
+          <input id="autoCollapseCheckbox" type="checkbox" />
+          <span>Автоматически сворачивать шапку при прокрутке и отправке</span>
+        </label>
 
         <label class="checkbox-field">
           <input id="timestampsCheckbox" type="checkbox" />

@@ -37,6 +37,8 @@ const DEFAULT_CONFIG = {
   runAiInBackground: true,
   showFloatingFab: true,
   ttsRate: 1.05,
+  ttsVoiceURI: "auto",
+  autoCollapseHeader: true,
   agentEnabled: false,
   mcpServers: [], // [{ id, name, url, headers, enabled, tools: [] }]
   systemInstruction: "Отвечай на русском языке, чётко, структурно и опираясь на переданный контекст.",
@@ -184,12 +186,36 @@ async function waitForTabComplete(tabId, timeoutMs = 14000) {
 }
 
 async function toggleOverlayOnTab(tabId, forceOpen = null) {
-  const state = await getChatState();
-  const nextOpen = forceOpen === null ? !state.overlayOpen : !!forceOpen;
-  await saveChatState({ overlayOpen: nextOpen });
-  chrome.tabs.sendMessage(tabId, { type: "webai_toggle_overlay", open: nextOpen }, () => {
-    void chrome.runtime.lastError;
-  });
+  let delivered = false;
+  try {
+    const reply = await chrome.tabs.sendMessage(tabId, {
+      type: "webai_toggle_overlay",
+      open: forceOpen
+    });
+    if (reply && reply.ok) {
+      delivered = true;
+      await saveChatState({ overlayOpen: !!reply.open });
+    }
+  } catch (_) {}
+
+  if (!delivered) {
+    // Tab may have been open before extension install/reload — inject overlay dynamically
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["src/markdown-dom.js", "src/overlay.js"]
+    });
+    await sleep(140);
+    const targetOpen = forceOpen === null ? true : !!forceOpen;
+    try {
+      const reply = await chrome.tabs.sendMessage(tabId, {
+        type: "webai_toggle_overlay",
+        open: targetOpen
+      });
+      await saveChatState({ overlayOpen: !!(reply?.open ?? targetOpen) });
+    } catch (_) {
+      await saveChatState({ overlayOpen: targetOpen });
+    }
+  }
 }
 
 async function captureContextFromTab(tabId = null, requestedMode = null, allowDesktopSwitch = true) {
@@ -1089,12 +1115,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case "wchat_toggle_overlay": {
-          const tab = await resolveContentTab(senderTabId);
-          if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
-            sendResponse({ ok: false, error: "Откройте веб-страницу для показа плавающей панели." });
+          const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          const targetTab = activeTab?.url && /^https?:\/\//i.test(activeTab.url)
+            ? activeTab
+            : await resolveContentTab(senderTabId);
+          if (!targetTab?.id || !targetTab.url || !/^https?:\/\//i.test(targetTab.url)) {
+            const msgErr = "Плавающая панель работает на обычных сайтах (http/https), не на служебных страницах chrome://.";
+            await saveChatState({ lastError: msgErr });
+            sendResponse({ ok: false, error: msgErr });
             break;
           }
-          await toggleOverlayOnTab(tab.id, msg.open ?? null);
+          await toggleOverlayOnTab(targetTab.id, msg.open ?? null);
+          sendResponse({ ok: true });
+          break;
+        }
+        case "wchat_overlay_state_sync": {
+          await saveChatState({ overlayOpen: !!msg.open });
           sendResponse({ ok: true });
           break;
         }

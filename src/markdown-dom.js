@@ -288,9 +288,58 @@
       .trim();
   }
 
+  function pickBestTtsVoice(voices, langPrefix = "ru", preferredVoiceURI = "auto") {
+    const list = Array.isArray(voices) ? voices : [];
+    if (list.length === 0) return null;
+    if (preferredVoiceURI && preferredVoiceURI !== "auto") {
+      const exact = list.find((v) => v.voiceURI === preferredVoiceURI || v.name === preferredVoiceURI);
+      if (exact) return exact;
+    }
+    const langLow = String(langPrefix || "ru").toLowerCase().slice(0, 2);
+    const matching = list.filter((v) => (v.lang || "").toLowerCase().startsWith(langLow));
+    const pool = matching.length > 0 ? matching : list;
+
+    function scoreVoice(v) {
+      const name = `${v.name || ""} ${v.voiceURI || ""}`.toLowerCase();
+      let score = 0;
+      if ((v.lang || "").toLowerCase().startsWith(langLow)) score += 100;
+      if (name.includes("natural") || name.includes("neural") || name.includes("online")) score += 80;
+      if (name.includes("google")) score += 60;
+      if (name.includes("microsoft") && (name.includes("dmitry") || name.includes("svetlana") || name.includes("irina") || name.includes("pavel") || name.includes("dariya"))) score += 55;
+      if (v.localService === false) score += 25;
+      if (name.includes("espeak") || name.includes("festival")) score -= 80;
+      if (v.default) score += 10;
+      return score;
+    }
+
+    return [...pool].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] || null;
+  }
+
+  function splitTextForTtsSentences(plainText, maxPartChars = 220) {
+    const clean = String(plainText || "").replace(/\s+/g, " ").trim();
+    if (!clean) return [];
+    const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [clean];
+    const parts = [];
+    let current = "";
+    for (const rawS of sentences) {
+      const s = rawS.trim();
+      if (!s) continue;
+      if (current && current.length + 1 + s.length > maxPartChars) {
+        parts.push(current);
+        current = s;
+      } else {
+        current = current ? `${current} ${s}` : s;
+      }
+    }
+    if (current) parts.push(current);
+    return parts;
+  }
+
   root.__WebAiMarkdown = {
     sanitizeUrl,
     renderMarkdownInto,
-    stripMarkdownForTts
+    stripMarkdownForTts,
+    pickBestTtsVoice,
+    splitTextForTtsSentences
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

@@ -31,7 +31,7 @@ function readPngDimensions(filePath) {
 test("manifest.json is valid MV3 with matching icons and sidePanel action", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.1.0");
+  assert.equal(manifest.version, "1.1.1");
   assert.ok(!manifest.action?.default_popup, "action.default_popup must be omitted so chrome.action.onClicked fires");
   assert.ok(manifest.side_panel?.default_path);
   assert.ok(fs.existsSync(path.join(ROOT, manifest.side_panel.default_path)));
@@ -206,4 +206,31 @@ test("markdown-dom.js renders bold, tables, <think>, sanitizes URLs, and strips 
   assert.ok(!ttsText.includes("внутренняя мысль"));
   assert.ok(!ttsText.includes("**"));
   assert.match(ttsText, /Пункт с жирным/);
+
+  const best = api.pickBestTtsVoice(
+    [
+      { name: "eSpeak Russian", voiceURI: "espeak-ru", lang: "ru-RU", localService: true },
+      { name: "Microsoft Dmitry Online (Natural) - Russian", voiceURI: "ms-dmitry", lang: "ru-RU", localService: false },
+      { name: "Google US English", voiceURI: "g-en", lang: "en-US", localService: false }
+    ],
+    "ru",
+    "auto"
+  );
+  assert.equal(best.voiceURI, "ms-dmitry");
+
+  const manual = api.pickBestTtsVoice(
+    [
+      { name: "eSpeak Russian", voiceURI: "espeak-ru", lang: "ru-RU" },
+      { name: "Google русский", voiceURI: "g-ru", lang: "ru-RU" }
+    ],
+    "ru",
+    "espeak-ru"
+  );
+  assert.equal(manual.voiceURI, "espeak-ru");
+
+  const chunksTts = api.splitTextForTtsSentences(
+    "Первое предложение. Второе довольно длинное предложение для проверки разбиения! Третье предложение?",
+    45
+  );
+  assert.ok(chunksTts.length >= 2);
 });

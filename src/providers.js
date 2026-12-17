@@ -45,7 +45,14 @@ export const PROVIDERS = [
     readAloudSelectors: [
       'button[aria-label*="read aloud" i]',
       'button[aria-label*="озвуч" i]',
-      'button[aria-label*="speak" i]'
+      'button[aria-label*="прослуш" i]',
+      'button[aria-label*="speak" i]',
+      'button[aria-label*="voice" i]',
+      'button[aria-label*="audio" i]',
+      '[data-testid*="speak" i]',
+      '[data-testid*="audio" i]',
+      'div[role="button"][aria-label*="озвуч" i]',
+      'div[role="button"][aria-label*="speak" i]'
     ]
   },
   {

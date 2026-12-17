@@ -1,7 +1,10 @@
 import { splitTextIntoChunks, stripMarkdownForTts } from "../src/prompt-builder.js";
 
 const els = {
+  appShell: document.querySelector(".app-shell"),
+  brandArea: document.querySelector(".brand"),
   tabSubtitle: document.getElementById("tabSubtitle"),
+  collapseHeaderBtn: document.getElementById("collapseHeaderBtn"),
   focusAiBtn: document.getElementById("focusAiBtn"),
   toggleOverlayBtn: document.getElementById("toggleOverlayBtn"),
   newChatBtn: document.getElementById("newChatBtn"),
@@ -31,6 +34,8 @@ const els = {
   sysInstructionInput: document.getElementById("sysInstructionInput"),
   maxCharsInput: document.getElementById("maxCharsInput"),
   ttsRateSelect: document.getElementById("ttsRateSelect"),
+  ttsVoiceSelect: document.getElementById("ttsVoiceSelect"),
+  autoCollapseCheckbox: document.getElementById("autoCollapseCheckbox"),
   timestampsCheckbox: document.getElementById("timestampsCheckbox"),
   bgTabCheckbox: document.getElementById("bgTabCheckbox"),
   autoCaptureCheckbox: document.getElementById("autoCaptureCheckbox"),
@@ -70,14 +75,55 @@ let localState = {
   pendingAttachments: [],
   attachContextAsFile: false,
   speakingMessageId: null,
-  quickBarCollapsed: false
+  ttsRunToken: 0,
+  quickBarCollapsed: false,
+  headerCollapsed: false,
+  lastScrollTop: 0
 };
 
 async function sendBg(payload) {
   return await chrome.runtime.sendMessage(payload);
 }
 
+function setHeaderCollapsed(collapsed) {
+  localState.headerCollapsed = !!collapsed;
+  els.appShell.classList.toggle("header-collapsed", localState.headerCollapsed);
+  els.collapseHeaderBtn.textContent = localState.headerCollapsed ? "▼" : "▲";
+  els.collapseHeaderBtn.setAttribute("aria-expanded", String(!localState.headerCollapsed));
+  els.collapseHeaderBtn.title = localState.headerCollapsed ? "Развернуть шапку" : "Свернуть шапку";
+}
+
+function populateVoiceSelect() {
+  if (!window.speechSynthesis || !els.ttsVoiceSelect) return;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const selected = localState.config?.ttsVoiceURI || "auto";
+  const currentOpts = Array.from(els.ttsVoiceSelect.options).map((o) => o.value);
+  if (voices.length === 0 && currentOpts.length >= 1) return;
+
+  const frag = document.createDocumentFragment();
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "auto";
+  autoOpt.textContent = "Авто (лучший Natural / Google / Microsoft)";
+  frag.appendChild(autoOpt);
+
+  const sorted = [...voices].sort((a, b) => {
+    const aRu = (a.lang || "").toLowerCase().startsWith("ru") ? 0 : 1;
+    const bRu = (b.lang || "").toLowerCase().startsWith("ru") ? 0 : 1;
+    if (aRu !== bRu) return aRu - bRu;
+    return (a.name || "").localeCompare(b.name || "");
+  });
+  for (const v of sorted) {
+    const opt = document.createElement("option");
+    opt.value = v.voiceURI;
+    opt.textContent = `${v.name} (${v.lang})`;
+    frag.appendChild(opt);
+  }
+  els.ttsVoiceSelect.replaceChildren(frag);
+  els.ttsVoiceSelect.value = selected;
+}
+
 function stopTts() {
+  localState.ttsRunToken += 1;
   try {
     window.speechSynthesis?.cancel();
   } catch (_) {}
@@ -94,20 +140,51 @@ function speakMessage(msgId, markdownText) {
   stopTts();
   const plain = stripMarkdownForTts(markdownText);
   if (!plain) return;
-  const utter = new SpeechSynthesisUtterance(plain);
-  utter.lang = /[а-яё]/i.test(plain) ? "ru-RU" : "en-US";
-  utter.rate = Number(localState.config?.ttsRate) || 1.05;
-  utter.onend = () => {
-    localState.speakingMessageId = null;
-    renderMessages();
-  };
-  utter.onerror = () => {
-    localState.speakingMessageId = null;
-    renderMessages();
-  };
+
+  const isRu = /[а-яё]/i.test(plain);
+  const langPrefix = isRu ? "ru" : "en";
+  const voices = window.speechSynthesis.getVoices() || [];
+  const chosenVoice = globalThis.__WebAiMarkdown.pickBestTtsVoice(
+    voices,
+    langPrefix,
+    localState.config?.ttsVoiceURI || "auto"
+  );
+  const parts = globalThis.__WebAiMarkdown.splitTextForTtsSentences(plain, 220);
+  if (parts.length === 0) return;
+
+  const token = ++localState.ttsRunToken;
   localState.speakingMessageId = msgId;
   renderMessages();
-  window.speechSynthesis.speak(utter);
+
+  const rate = Number(localState.config?.ttsRate) || 1.05;
+  let idx = 0;
+
+  const speakNext = () => {
+    if (token !== localState.ttsRunToken || idx >= parts.length) {
+      if (token === localState.ttsRunToken) {
+        localState.speakingMessageId = null;
+        renderMessages();
+      }
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(parts[idx]);
+    utter.lang = chosenVoice?.lang || (isRu ? "ru-RU" : "en-US");
+    if (chosenVoice) utter.voice = chosenVoice;
+    utter.rate = rate;
+    utter.onend = () => {
+      idx += 1;
+      speakNext();
+    };
+    utter.onerror = () => {
+      if (token === localState.ttsRunToken) {
+        localState.speakingMessageId = null;
+        renderMessages();
+      }
+    };
+    window.speechSynthesis.speak(utter);
+  };
+
+  speakNext();
 }
 
 function renderProviders() {
@@ -154,6 +231,8 @@ function renderQuickPrompts() {
   const isYt = localState.activeTab?.isYouTube || localState.state?.cachedContext?.kind === "youtube_transcript";
   const presets = isYt
     ? [
+        { label: "📄 Абстракт (1 абз.)", prompt: "Напиши предельно сжатое резюме всего материала ровно в ОДНОМ абзаце (4–6 предложений), как научный abstract: предмет, ключевой аргумент и главный вывод — без списков и воды." },
+        { label: "3️⃣ 3 идеи", prompt: "Сформулируй ровно 3 самые главные идеи этого материала: каждую идею — ровно в одном ёмком предложении (нумерованный список 1–3)." },
         { label: "📌 Саммари", prompt: "Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы." },
         { label: "📋 Резюме всего", action: "full_summary" },
         { label: "⏱ Таймкоды", prompt: "Составь таймкоды и оглавление по основным темам с краткими пояснениями." },
@@ -161,6 +240,8 @@ function renderQuickPrompts() {
         { label: "💡 Просто", prompt: "Объясни суть видео простыми словами и приведи 3 практических вывода." }
       ]
     : [
+        { label: "📄 Абстракт (1 абз.)", prompt: "Напиши предельно сжатое резюме всей страницы ровно в ОДНОМ абзаце (4–6 предложений), как научный abstract: предмет, ключевой аргумент и главный вывод — без списков и воды." },
+        { label: "3️⃣ 3 идеи", prompt: "Сформулируй ровно 3 самые главные идеи этого материала: каждую идею — ровно в одном ёмком предложении (нумерованный список 1–3)." },
         { label: "📌 Кратко", prompt: "Сделай краткую структурированную выжимку главных мыслей и фактов страницы." },
         { label: "📋 Резюме всего", action: "full_summary" },
         { label: "📑 По пунктам", prompt: "Разбей материал на логические разделы и оформи ключевые тезисы списком." },
@@ -277,6 +358,9 @@ function syncSettingsFields() {
   els.sysInstructionInput.value = cfg.systemInstruction || "";
   els.maxCharsInput.value = cfg.maxPromptChars || 42000;
   els.ttsRateSelect.value = String(cfg.ttsRate || 1.05);
+  populateVoiceSelect();
+  els.ttsVoiceSelect.value = cfg.ttsVoiceURI || "auto";
+  els.autoCollapseCheckbox.checked = cfg.autoCollapseHeader !== false;
   els.timestampsCheckbox.checked = cfg.includeTimestamps !== false;
   els.bgTabCheckbox.checked = cfg.runAiInBackground !== false;
   els.autoCaptureCheckbox.checked = !!cfg.autoCaptureOnNavigate;
@@ -440,7 +524,11 @@ function renderAll() {
   renderQuickPrompts();
   renderAttachmentsBar();
 
-  if (localState.activeTab?.title) {
+  const providerObj = localState.providers.find((p) => p.id === cfg?.providerId);
+  if (localState.headerCollapsed) {
+    const tabIcon = localState.aiTabStatus?.hasOpenTab ? "🟢" : "🟡";
+    els.tabSubtitle.textContent = `${providerObj?.name || "WebAI"} ${tabIcon} • нажмите ▼ чтобы развернуть`;
+  } else if (localState.activeTab?.title) {
     els.tabSubtitle.textContent = localState.activeTab.title;
   }
 
@@ -509,6 +597,11 @@ async function submitPrompt(customText = null) {
   localState.attachContextAsFile = false;
   renderAttachmentsBar();
 
+  if (localState.config?.autoCollapseHeader !== false) {
+    setHeaderCollapsed(true);
+    renderAll();
+  }
+
   await sendBg({
     action: "wchat_send_prompt",
     prompt: text,
@@ -571,6 +664,33 @@ els.attachCtxFileBtn.addEventListener("click", () => {
   renderContextCard();
 });
 
+els.collapseHeaderBtn.addEventListener("click", () => {
+  setHeaderCollapsed(!localState.headerCollapsed);
+  renderAll();
+});
+
+els.brandArea.addEventListener("click", () => {
+  if (localState.headerCollapsed) {
+    setHeaderCollapsed(false);
+    renderAll();
+  }
+});
+
+els.messagesList.addEventListener("scroll", () => {
+  if (localState.config?.autoCollapseHeader === false) return;
+  const st = els.messagesList.scrollTop;
+  const maxScroll = els.messagesList.scrollHeight - els.messagesList.clientHeight;
+  if (maxScroll < 80) return;
+  if (st > 32 && st > localState.lastScrollTop + 6 && !localState.headerCollapsed) {
+    setHeaderCollapsed(true);
+    renderAll();
+  } else if (st <= 4 && localState.headerCollapsed) {
+    setHeaderCollapsed(false);
+    renderAll();
+  }
+  localState.lastScrollTop = st;
+});
+
 els.focusAiBtn.addEventListener("click", () => sendBg({ action: "wchat_focus_ai_tab" }));
 els.errorOpenAiBtn.addEventListener("click", () => sendBg({ action: "wchat_focus_ai_tab" }));
 els.toggleOverlayBtn.addEventListener("click", () => sendBg({ action: "wchat_toggle_overlay" }));
@@ -614,6 +734,8 @@ els.saveSettingsBtn.addEventListener("click", async () => {
       systemInstruction: els.sysInstructionInput.value.trim(),
       maxPromptChars: Number(els.maxCharsInput.value) || 42000,
       ttsRate: Number(els.ttsRateSelect.value) || 1.05,
+      ttsVoiceURI: els.ttsVoiceSelect.value || "auto",
+      autoCollapseHeader: els.autoCollapseCheckbox.checked,
       includeTimestamps: els.timestampsCheckbox.checked,
       runAiInBackground: els.bgTabCheckbox.checked,
       autoCaptureOnNavigate: els.autoCaptureCheckbox.checked,
@@ -690,5 +812,10 @@ chrome.tabs.onActivated.addListener(() => refreshState(false));
 chrome.tabs.onUpdated.addListener((_, info) => {
   if (info.status === "complete") refreshState(false);
 });
+
+if (window.speechSynthesis) {
+  window.speechSynthesis.addEventListener("voiceschanged", populateVoiceSelect);
+  populateVoiceSelect();
+}
 
 refreshState(true);

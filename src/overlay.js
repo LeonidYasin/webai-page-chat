@@ -59,6 +59,19 @@
       z-index: 2147483647;
     }
     .drawer.open { display: flex; }
+    .collapsible-deck {
+      max-height: 440px;
+      opacity: 1;
+      overflow: hidden;
+      transition: max-height 0.22s ease, opacity 0.18s ease;
+      flex-shrink: 0;
+    }
+    .drawer.header-collapsed .collapsible-deck {
+      max-height: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .drawer.header-collapsed .header { padding: 5px 10px; }
     .header {
       display: flex;
       align-items: center;
@@ -308,6 +321,17 @@
       background: #0f172a;
       border-top: 1px solid #334155;
     }
+    .quick-scroll {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      gap: 5px;
+      scrollbar-width: thin;
+    }
+    .quick-scroll .chip {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
     .att-bar {
       display: flex;
       flex-wrap: wrap;
@@ -377,6 +401,7 @@
   const providerSelect = el("select", { className: "select", "aria-label": "Провайдер ИИ" });
   const agentChip = el("button", { type: "button", className: "chip", text: "🤖 MCP" });
   const captureBtn = el("button", { type: "button", className: "btn btn-accent", text: "Захватить" });
+  const collapseHdrBtn = el("button", { type: "button", className: "btn", text: "▲", title: "Свернуть шапку" });
   const focusAiBtn = el("button", { type: "button", className: "btn", text: "↗", title: "Открыть вкладку ИИ" });
   const newChatBtn = el("button", { type: "button", className: "btn", text: "↺", title: "Новый чат" });
   const settingsBtn = el("button", { type: "button", className: "btn", text: "⚙", title: "Настройки" });
@@ -447,7 +472,7 @@
   );
 
   const quickBar = el("div", { className: "quick-bar" });
-  const quickRow = el("div", { className: "row" });
+  const quickRow = el("div", { className: "quick-scroll" });
   quickBar.append(quickRow);
 
   const attBar = el("div", { className: "att-bar hidden" });
@@ -456,18 +481,10 @@
   const promptInput = el("textarea", { rows: "1", placeholder: "Спросите о видео или странице…" });
   const sendBtn = el("button", { type: "button", className: "send-btn", text: "➤" });
 
-  const drawer = el(
-    "section",
-    { className: "drawer", "aria-label": "WebAI Chat панель" },
-    el(
-      "header",
-      { className: "header" },
-      el("span", { className: "title", text: "WebAI Page & YT Chat" }),
-      focusAiBtn,
-      newChatBtn,
-      settingsBtn,
-      closeBtn
-    ),
+  const headerTitle = el("span", { className: "title", text: "WebAI Page & YT Chat", style: "cursor:pointer;" });
+  const collapsibleDeck = el(
+    "div",
+    { className: "collapsible-deck" },
     el(
       "div",
       { className: "controls" },
@@ -476,7 +493,23 @@
       el("div", { className: "row" }, ...modeButtons)
     ),
     pageNoticeBar,
-    ctxBar,
+    ctxBar
+  );
+
+  const drawer = el(
+    "section",
+    { className: "drawer", "aria-label": "WebAI Chat панель" },
+    el(
+      "header",
+      { className: "header" },
+      headerTitle,
+      collapseHdrBtn,
+      focusAiBtn,
+      newChatBtn,
+      settingsBtn,
+      closeBtn
+    ),
+    collapsibleDeck,
     settingsBox,
     statusBar,
     errorBar,
@@ -497,7 +530,10 @@
     open: false,
     pendingAttachments: [],
     attachContextAsFile: false,
-    speakingId: null
+    speakingId: null,
+    ttsRunToken: 0,
+    headerCollapsed: false,
+    lastScrollTop: 0
   };
 
   async function sendBg(msg) {
@@ -509,6 +545,7 @@
   }
 
   function stopTts() {
+    uiState.ttsRunToken += 1;
     try {
       window.speechSynthesis?.cancel();
     } catch (_) {}
@@ -525,20 +562,47 @@
     stopTts();
     const plain = globalThis.__WebAiMarkdown.stripMarkdownForTts(mdText);
     if (!plain) return;
-    const u = new SpeechSynthesisUtterance(plain);
-    u.lang = /[а-яё]/i.test(plain) ? "ru-RU" : "en-US";
-    u.rate = Number(uiState.config?.ttsRate) || 1.05;
-    u.onend = () => {
-      uiState.speakingId = null;
-      render();
-    };
-    u.onerror = () => {
-      uiState.speakingId = null;
-      render();
-    };
+    const isRu = /[а-яё]/i.test(plain);
+    const voices = window.speechSynthesis.getVoices() || [];
+    const voice = globalThis.__WebAiMarkdown.pickBestTtsVoice(
+      voices,
+      isRu ? "ru" : "en",
+      uiState.config?.ttsVoiceURI || "auto"
+    );
+    const parts = globalThis.__WebAiMarkdown.splitTextForTtsSentences(plain, 220);
+    if (!parts.length) return;
+
+    const token = ++uiState.ttsRunToken;
     uiState.speakingId = id;
     render();
-    window.speechSynthesis.speak(u);
+
+    const rate = Number(uiState.config?.ttsRate) || 1.05;
+    let idx = 0;
+    const speakNext = () => {
+      if (token !== uiState.ttsRunToken || idx >= parts.length) {
+        if (token === uiState.ttsRunToken) {
+          uiState.speakingId = null;
+          render();
+        }
+        return;
+      }
+      const u = new SpeechSynthesisUtterance(parts[idx]);
+      u.lang = voice?.lang || (isRu ? "ru-RU" : "en-US");
+      if (voice) u.voice = voice;
+      u.rate = rate;
+      u.onend = () => {
+        idx += 1;
+        speakNext();
+      };
+      u.onerror = () => {
+        if (token === uiState.ttsRunToken) {
+          uiState.speakingId = null;
+          render();
+        }
+      };
+      window.speechSynthesis.speak(u);
+    };
+    speakNext();
   }
 
   function renderQuickBar() {
@@ -547,12 +611,16 @@
       uiState.state?.cachedContext?.kind === "youtube_transcript";
     const items = isYt
       ? [
+          ["📄 Абстракт (1 абз.)", "Напиши предельно сжатое резюме всего материала ровно в ОДНОМ абзаце (4–6 предложений), как научный abstract: предмет, ключевой аргумент и главный вывод — без списков и воды."],
+          ["3️⃣ 3 идеи", "Сформулируй ровно 3 самые главные идеи этого материала: каждую идею — ровно в одном ёмком предложении (нумерованный список 1–3)."],
           ["📌 Саммари", "Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы."],
           ["📋 Резюме всего", null, "full_summary"],
           ["⏱ Таймкоды", "Составь таймкоды и оглавление по основным темам с краткими пояснениями."],
           ["💡 Просто", "Объясни суть видео простыми словами и приведи 3 практических вывода."]
         ]
       : [
+          ["📄 Абстракт (1 абз.)", "Напиши предельно сжатое резюме всей страницы ровно в ОДНОМ абзаце (4–6 предложений), как научный abstract: предмет, ключевой аргумент и главный вывод — без списков и воды."],
+          ["3️⃣ 3 идеи", "Сформулируй ровно 3 самые главные идеи этого материала: каждую идею — ровно в одном ёмком предложении (нумерованный список 1–3)."],
           ["📌 Кратко", "Сделай краткую структурированную выжимку главных мыслей и фактов страницы."],
           ["📋 Резюме всего", null, "full_summary"],
           ["🔍 Критика", "Выдели ключевые факты, спорные места и скрытые допущения."],
@@ -625,6 +693,8 @@
     const isOpen = !!uiState.open;
 
     drawer.classList.toggle("open", isOpen);
+    drawer.classList.toggle("header-collapsed", !!uiState.headerCollapsed);
+    collapseHdrBtn.textContent = uiState.headerCollapsed ? "▼" : "▲";
     fabBtn.classList.toggle("hidden", isOpen || cfg?.showFloatingFab === false);
     fabBtn.classList.toggle("running", !!st?.isRunning);
 
@@ -768,6 +838,9 @@
     const attachContextAsFile = uiState.attachContextAsFile;
     uiState.pendingAttachments = [];
     uiState.attachContextAsFile = false;
+    if (uiState.config?.autoCollapseHeader !== false) {
+      uiState.headerCollapsed = true;
+    }
     render();
     await sendBg({
       action: "wchat_send_prompt",
@@ -791,13 +864,42 @@
 
   fabBtn.addEventListener("click", () => {
     uiState.open = true;
+    sendBg({ action: "wchat_overlay_state_sync", open: true });
     render();
     refresh();
   });
 
   closeBtn.addEventListener("click", () => {
     uiState.open = false;
+    sendBg({ action: "wchat_overlay_state_sync", open: false });
     render();
+  });
+
+  collapseHdrBtn.addEventListener("click", () => {
+    uiState.headerCollapsed = !uiState.headerCollapsed;
+    render();
+  });
+
+  headerTitle.addEventListener("click", () => {
+    if (uiState.headerCollapsed) {
+      uiState.headerCollapsed = false;
+      render();
+    }
+  });
+
+  messagesBox.addEventListener("scroll", () => {
+    if (uiState.config?.autoCollapseHeader === false) return;
+    const st = messagesBox.scrollTop;
+    const maxScroll = messagesBox.scrollHeight - messagesBox.clientHeight;
+    if (maxScroll < 80) return;
+    if (st > 28 && st > uiState.lastScrollTop + 6 && !uiState.headerCollapsed) {
+      uiState.headerCollapsed = true;
+      render();
+    } else if (st <= 4 && uiState.headerCollapsed) {
+      uiState.headerCollapsed = false;
+      render();
+    }
+    uiState.lastScrollTop = st;
   });
 
   providerSelect.addEventListener("change", () => {
@@ -918,17 +1020,20 @@
     }
   });
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "webai_state_updated") {
       uiState.config = msg.config;
       uiState.state = msg.state;
       if (msg.aiTabStatus) uiState.aiTabStatus = msg.aiTabStatus;
       render();
     } else if (msg?.type === "webai_toggle_overlay") {
-      uiState.open = !!msg.open;
+      uiState.open = msg.open === null || msg.open === undefined ? !uiState.open : !!msg.open;
       render();
       if (uiState.open) refresh();
+      sendResponse({ ok: true, open: uiState.open });
+      return true;
     }
+    return false;
   });
 
   async function refresh() {
