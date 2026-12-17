@@ -94,20 +94,75 @@ export async function domExtractYouTubeTranscript(options = {}) {
     return null;
   }
 
+  function extractJsonAfterMarker(html, marker) {
+    const idx = html.indexOf(marker);
+    if (idx < 0) return null;
+    const start = html.indexOf("{", idx + marker.length);
+    if (start < 0) return null;
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = start; i < html.length; i++) {
+      const ch = html[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') inStr = true;
+        else if (ch === "{") depth += 1;
+        else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            try {
+              return JSON.parse(html.slice(start, i + 1));
+            } catch (_) {
+              return null;
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   const videoId = extractVideoId(window.location.href);
   let fullText = "";
   let segmentCount = 0;
   let source = "";
   let language = document.documentElement.lang || "";
+  let resolvedTitle = "";
 
-  // 1. Prefer live playerResponse captionTracks in MAIN world (fast, no UI side-effects)
+  // 1. Prefer live playerResponse captionTracks in MAIN world (#shorts-player or #movie_player)
   try {
-    const mp = document.querySelector("#movie_player");
-    const pr =
+    const mp = document.querySelector("#shorts-player") || document.querySelector("#movie_player");
+    let pr =
       (mp && typeof mp.getPlayerResponse === "function" ? mp.getPlayerResponse() : null) ||
       window.ytInitialPlayerResponse ||
       window.ytplayer?.config?.args?.raw_player_response;
-    const prVideoId = pr?.videoDetails?.videoId || "";
+    let prVideoId = pr?.videoDetails?.videoId || "";
+
+    // On YouTube SPA navigation (especially Shorts), global ytInitialPlayerResponse may belong to previous video
+    if (videoId && (!pr || prVideoId !== videoId || !pr?.captions)) {
+      try {
+        const htmlResp = await fetch(window.location.href, { credentials: "same-origin" });
+        if (htmlResp.ok) {
+          const html = await htmlResp.text();
+          const parsedPr =
+            extractJsonAfterMarker(html, "ytInitialPlayerResponse = ") ||
+            extractJsonAfterMarker(html, "var ytInitialPlayerResponse = ");
+          if (parsedPr && (!parsedPr.videoDetails?.videoId || parsedPr.videoDetails.videoId === videoId)) {
+            pr = parsedPr;
+            prVideoId = pr?.videoDetails?.videoId || "";
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (pr?.videoDetails?.title && (!videoId || !prVideoId || prVideoId === videoId)) {
+      resolvedTitle = pr.videoDetails.title;
+    }
+
     const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks || null;
 
     if (Array.isArray(tracks) && tracks.length > 0 && (!videoId || !prVideoId || prVideoId === videoId)) {
@@ -263,7 +318,7 @@ export async function domExtractYouTubeTranscript(options = {}) {
   return {
     ok: true,
     url: window.location.href,
-    title: (document.title || "").replace(/\s*-\s*YouTube$/, "").trim(),
+    title: resolvedTitle || (document.title || "").replace(/\s*-\s*YouTube$/, "").trim(),
     videoId,
     source,
     language,

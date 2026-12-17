@@ -533,8 +533,21 @@
     speakingId: null,
     ttsRunToken: 0,
     headerCollapsed: false,
-    lastScrollTop: 0
+    headerLockUntil: 0,
+    lastScrollTop: 0,
+    lastRenderedMsgKey: "",
+    lastRenderedMsgCount: 0
   };
+
+  function setHeaderCollapsed(collapsed) {
+    const next = !!collapsed;
+    if (uiState.headerCollapsed !== next) {
+      uiState.headerLockUntil = Date.now() + 360;
+    }
+    uiState.headerCollapsed = next;
+    drawer.classList.toggle("header-collapsed", uiState.headerCollapsed);
+    collapseHdrBtn.textContent = uiState.headerCollapsed ? "▼" : "▲";
+  }
 
   async function sendBg(msg) {
     try {
@@ -715,8 +728,13 @@
       sessionPolicyBtn.classList.add("hidden");
     } else {
       sessionPolicyBtn.classList.remove("hidden");
-      const isNew = cfg?.sessionPolicy === "always_new_chat";
-      sessionPolicyBtn.textContent = isNew ? "🆕 Новый" : "💬 Текущий";
+      const policy = cfg?.sessionPolicy || "new_on_new_page";
+      sessionPolicyBtn.textContent =
+        policy === "always_new_chat"
+          ? "🆕 Всегда"
+          : policy === "reuse_open"
+            ? "💬 Текущий"
+            : "🆕 При смене";
       aiTabStatusText.textContent = tabSt.hasOpenTab
         ? `🟢 Вкладка открыта: ${tabSt.tabTitle}`
         : "🟡 Вкладка не открыта (откройте/войдите заранее)";
@@ -767,6 +785,20 @@
     renderMcpList();
 
     const msgs = st?.messages || [];
+    const lastMsg = msgs[msgs.length - 1];
+    const renderKey = `${msgs.length}:${lastMsg?.id || ""}:${lastMsg?.text?.length || 0}:${!!st?.isRunning}:${st?.streamingText?.length || 0}:${st?.statusText || ""}:${uiState.speakingId || ""}`;
+    if (renderKey === uiState.lastRenderedMsgKey) {
+      return;
+    }
+
+    const prevScrollTop = messagesBox.scrollTop;
+    const prevGapFromBottom = messagesBox.scrollHeight - messagesBox.scrollTop - messagesBox.clientHeight;
+    const wasNearBottom = prevGapFromBottom < 90;
+    const addedNewMessage = msgs.length > uiState.lastRenderedMsgCount;
+
+    uiState.lastRenderedMsgKey = renderKey;
+    uiState.lastRenderedMsgCount = msgs.length;
+
     if (!msgs.length && !st?.isRunning) {
       messagesBox.replaceChildren(emptyBox);
       return;
@@ -823,7 +855,11 @@
     }
 
     messagesBox.replaceChildren(frag);
-    messagesBox.scrollTop = messagesBox.scrollHeight;
+    if (addedNewMessage || (st?.isRunning && wasNearBottom)) {
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    } else {
+      messagesBox.scrollTop = prevScrollTop;
+    }
   }
 
   async function sendPrompt(custom = null) {
@@ -876,28 +912,28 @@
   });
 
   collapseHdrBtn.addEventListener("click", () => {
-    uiState.headerCollapsed = !uiState.headerCollapsed;
-    render();
+    setHeaderCollapsed(!uiState.headerCollapsed);
   });
 
   headerTitle.addEventListener("click", () => {
     if (uiState.headerCollapsed) {
-      uiState.headerCollapsed = false;
-      render();
+      setHeaderCollapsed(false);
     }
   });
 
   messagesBox.addEventListener("scroll", () => {
     if (uiState.config?.autoCollapseHeader === false) return;
+    if (Date.now() < uiState.headerLockUntil) return;
     const st = messagesBox.scrollTop;
     const maxScroll = messagesBox.scrollHeight - messagesBox.clientHeight;
-    if (maxScroll < 80) return;
-    if (st > 28 && st > uiState.lastScrollTop + 6 && !uiState.headerCollapsed) {
-      uiState.headerCollapsed = true;
-      render();
-    } else if (st <= 4 && uiState.headerCollapsed) {
-      uiState.headerCollapsed = false;
-      render();
+    if (maxScroll < 90) {
+      uiState.lastScrollTop = st;
+      return;
+    }
+    if (st > 48 && st > uiState.lastScrollTop + 10 && !uiState.headerCollapsed) {
+      setHeaderCollapsed(true);
+    } else if (st <= 2 && uiState.lastScrollTop > 4 && uiState.headerCollapsed) {
+      setHeaderCollapsed(false);
     }
     uiState.lastScrollTop = st;
   });
@@ -911,7 +947,9 @@
   });
 
   sessionPolicyBtn.addEventListener("click", () => {
-    const next = uiState.config?.sessionPolicy === "always_new_chat" ? "reuse_open" : "always_new_chat";
+    const order = ["new_on_new_page", "reuse_open", "always_new_chat"];
+    const idx = order.indexOf(uiState.config?.sessionPolicy || "new_on_new_page");
+    const next = order[(idx + 1) % order.length];
     sendBg({ action: "wchat_update_config", patch: { sessionPolicy: next } });
   });
 

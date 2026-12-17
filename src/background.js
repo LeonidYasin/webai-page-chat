@@ -30,7 +30,7 @@ const DEFAULT_CONFIG = {
   providerId: "deepseek",
   customWebUrl: "https://www.perplexity.ai/",
   contextMode: "auto", // auto | youtube | page | selection | none
-  sessionPolicy: "reuse_open", // reuse_open | always_new_chat
+  sessionPolicy: "new_on_new_page", // new_on_new_page | reuse_open | always_new_chat
   autoCaptureOnNavigate: false,
   includeTimestamps: true,
   maxPromptChars: 42000,
@@ -57,6 +57,7 @@ const DEFAULT_STATE = {
   activeAiTabId: null,
   activeAiProviderId: "",
   cachedContext: null,
+  lastContextUrlForAiChat: "",
   chunkIndex: 0,
   overlayOpen: false,
   pageChangedNotice: null // { url, title } when user navigated away from cachedContext.url
@@ -127,6 +128,16 @@ async function broadcastState(preloadedState = null) {
       }
     }
   } catch (_) {}
+}
+
+function normalizeCompareUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    u.hash = "";
+    return u.toString();
+  } catch (_) {
+    return String(rawUrl || "").trim();
+  }
 }
 
 function isYouTubeVideoUrl(url) {
@@ -222,10 +233,18 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
   const config = await getConfig();
   const tab = await resolveContentTab(tabId);
   if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+    await saveChatState({ cachedContext: null, chunkIndex: 0 });
     throw new Error("Откройте обычную веб-страницу или видео на YouTube.");
   }
 
-  let mode = requestedMode || config.contextMode || "auto";
+  // Clear stale cached context from any previous URL right away
+  const curState = await getChatState();
+  if (curState.cachedContext?.url && normalizeCompareUrl(curState.cachedContext.url) !== normalizeCompareUrl(tab.url)) {
+    await saveChatState({ cachedContext: null, chunkIndex: 0 });
+  }
+
+  const rawMode = requestedMode || config.contextMode || "auto";
+  let mode = rawMode;
   if (mode === "auto") {
     mode = isYouTubeVideoUrl(tab.url) ? "youtube" : "page";
   }
@@ -236,6 +255,11 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
   }
 
   if (mode === "youtube") {
+    if (!/youtube\.com|youtu\.be/i.test(tab.url)) {
+      await saveChatState({ cachedContext: null, chunkIndex: 0, statusText: "" });
+      throw new Error("Текущая вкладка не является YouTube — выберите режим «Авто» или «📄 Страница».");
+    }
+
     await saveChatState({ statusText: "Извлекаю транскрипт YouTube…" });
     let yt = await runInTab(
       tab.id,
@@ -261,29 +285,51 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
       );
     }
 
-    if (!yt || !yt.ok) {
-      throw new Error(yt?.error || "Не удалось извлечь транскрипт видео.");
+    if (yt && yt.ok) {
+      const ctx = {
+        kind: "youtube_transcript",
+        url: yt.url,
+        title: yt.title,
+        language: yt.language || "",
+        totalChars: yt.totalChars,
+        segmentCount: yt.segmentCount || 0,
+        truncated: !!yt.truncated,
+        text: yt.text,
+        capturedAt: Date.now()
+      };
+      await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
+      return ctx;
     }
 
-    const ctx = {
-      kind: "youtube_transcript",
-      url: yt.url,
-      title: yt.title,
-      language: yt.language || "",
-      totalChars: yt.totalChars,
-      segmentCount: yt.segmentCount || 0,
-      truncated: !!yt.truncated,
-      text: yt.text,
-      capturedAt: Date.now()
-    };
-    await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
-    return ctx;
+    // In auto mode on Shorts/videos without captions, fall back honestly to page description/comments
+    if (rawMode === "auto") {
+      const pgFallback = await runInTab(tab.id, domExtractPageContent, [{ selectionOnly: false, maxChars: 350000 }], "ISOLATED").catch(() => null);
+      if (pgFallback?.ok && pgFallback.text && pgFallback.text.length >= 40) {
+        const ctx = {
+          kind: "page",
+          url: pgFallback.url,
+          title: pgFallback.title,
+          language: "",
+          totalChars: pgFallback.totalChars,
+          segmentCount: pgFallback.headings?.length || 0,
+          truncated: !!pgFallback.truncated,
+          text: `[Примечание: у этого ролика нет субтитров, извлечён текст со страницы]\n\n${pgFallback.text}`,
+          capturedAt: Date.now()
+        };
+        await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
+        return ctx;
+      }
+    }
+
+    await saveChatState({ cachedContext: null, chunkIndex: 0, statusText: "" });
+    throw new Error(yt?.error || "Не удалось извлечь транскрипт видео.");
   }
 
   const selectionOnly = mode === "selection";
   await saveChatState({ statusText: selectionOnly ? "Читаю выделение…" : "Читаю текст страницы…" });
   const pg = await runInTab(tab.id, domExtractPageContent, [{ selectionOnly, maxChars: 350000 }], "ISOLATED");
   if (!pg || !pg.ok) {
+    await saveChatState({ cachedContext: null, chunkIndex: 0, statusText: "" });
     throw new Error(pg?.error || "Не удалось прочитать текст страницы.");
   }
 
@@ -600,10 +646,16 @@ async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
   });
 
   try {
+    const activeContentTab = await resolveContentTab(senderTabId);
     let context = prevState.cachedContext;
     const mode = options.contextMode || config.contextMode || "auto";
-    if (mode !== "none" && (!context || options.refreshContext)) {
-      context = await captureContextFromTab(senderTabId, mode, true);
+    const contextUrlMismatch =
+      !!activeContentTab?.url &&
+      !isWebAiUrl(activeContentTab.url) &&
+      (!context?.url || normalizeCompareUrl(context.url) !== normalizeCompareUrl(activeContentTab.url));
+
+    if (mode !== "none" && (!context || options.refreshContext || contextUrlMismatch)) {
+      context = await captureContextFromTab(activeContentTab?.id || senderTabId, mode, true);
     }
 
     const attachCtxFile = !!options.attachContextAsFile && provider.kind === "web" && !!context?.text;
@@ -634,7 +686,15 @@ async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
       attachedContextAsFile: attachCtxFile
     });
 
-    const startNewChat = config.sessionPolicy === "always_new_chat" && prevState.messages.length === 0;
+    const policy = config.sessionPolicy || "new_on_new_page";
+    const pageSwitchedForAi =
+      !!context?.url &&
+      !!prevState.lastContextUrlForAiChat &&
+      normalizeCompareUrl(context.url) !== normalizeCompareUrl(prevState.lastContextUrlForAiChat);
+    const startNewChat =
+      (policy === "always_new_chat" && prevState.messages.length === 0) ||
+      (policy === "new_on_new_page" && pageSwitchedForAi);
+
     let answerText =
       provider.kind === "api"
         ? await runDirectApiPrompt(built.prompt, config, prevState.messages)
@@ -688,6 +748,7 @@ async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
 
     await saveChatState({
       messages: [...latest.messages, assistantMsg],
+      lastContextUrlForAiChat: context?.url || latest.lastContextUrlForAiChat || "",
       isRunning: false,
       streamingText: "",
       statusText: ""
@@ -736,9 +797,14 @@ async function handleRunFullSummary(senderTabId = null, customPrompt = "") {
   });
 
   try {
+    const activeContentTab = await resolveContentTab(senderTabId);
     let context = prevState.cachedContext;
-    if (!context || !context.text) {
-      context = await captureContextFromTab(senderTabId, config.contextMode, true);
+    const contextUrlMismatch =
+      !!activeContentTab?.url &&
+      !isWebAiUrl(activeContentTab.url) &&
+      (!context?.url || normalizeCompareUrl(context.url) !== normalizeCompareUrl(activeContentTab.url));
+    if (!context || !context.text || contextUrlMismatch) {
+      context = await captureContextFromTab(activeContentTab?.id || senderTabId, config.contextMode, true);
     }
 
     const { mapPrompts, reducePrompt } = buildMapReducePrompts({
@@ -752,7 +818,14 @@ async function handleRunFullSummary(senderTabId = null, customPrompt = "") {
       throw new Error("Нет текста для составления резюме.");
     }
 
-    const startNewChat = config.sessionPolicy === "always_new_chat" && prevState.messages.length === 0;
+    const policy = config.sessionPolicy || "new_on_new_page";
+    const pageSwitchedForAi =
+      !!context?.url &&
+      !!prevState.lastContextUrlForAiChat &&
+      normalizeCompareUrl(context.url) !== normalizeCompareUrl(prevState.lastContextUrlForAiChat);
+    const startNewChat =
+      (policy === "always_new_chat" && prevState.messages.length === 0) ||
+      (policy === "new_on_new_page" && pageSwitchedForAi);
     const partSummaries = [];
 
     for (let i = 0; i < mapPrompts.length && !cancelWebPolling; i++) {
@@ -799,6 +872,7 @@ async function handleRunFullSummary(senderTabId = null, customPrompt = "") {
           timestamp: Date.now()
         }
       ],
+      lastContextUrlForAiChat: context?.url || latest.lastContextUrlForAiChat || "",
       isRunning: false,
       streamingText: "",
       statusText: ""
@@ -922,19 +996,26 @@ async function checkPageChangeForTab(tab) {
   if (!tab?.url || !/^https?:\/\//i.test(tab.url) || isWebAiUrl(tab.url)) return;
   const state = await getChatState();
   const config = await getConfig();
-  if (state.cachedContext?.url && state.cachedContext.url !== tab.url) {
+  const nextUrl = normalizeCompareUrl(tab.url);
+  const cachedUrl = state.cachedContext?.url ? normalizeCompareUrl(state.cachedContext.url) : "";
+
+  if (cachedUrl && cachedUrl !== nextUrl) {
     if (config.autoCaptureOnNavigate && !state.isRunning) {
       captureContextFromTab(tab.id, null, false).catch(() => {});
       return;
     }
+    // Immediately clear stale context from previous page so it never leaks into a new page/Reels prompt
     await saveChatState({
+      cachedContext: null,
+      chunkIndex: 0,
+      lastError: "",
       pageChangedNotice: {
         url: tab.url,
         title: tab.title || tab.url,
         isYouTube: isYouTubeVideoUrl(tab.url)
       }
     });
-  } else if (state.pageChangedNotice && state.cachedContext?.url === tab.url) {
+  } else if (state.pageChangedNotice && cachedUrl === nextUrl) {
     await saveChatState({ pageChangedNotice: null });
   }
 }
@@ -947,7 +1028,8 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
-  if (info.status === "complete" && tab?.active) {
+  // Listen to info.url too (critical for YouTube Shorts / Instagram Reels SPA pushState navigation)
+  if ((info.url || info.status === "complete") && tab?.active) {
     await checkPageChangeForTab(tab);
   }
 });
@@ -1028,6 +1110,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (activeAbortController) activeAbortController.abort();
           const cleared = await saveChatState({
             messages: [],
+            lastContextUrlForAiChat: "",
             isRunning: false,
             streamingText: "",
             statusText: "",
@@ -1058,6 +1141,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           const cleared = await saveChatState({
             messages: [],
+            lastContextUrlForAiChat: "",
             streamingText: "",
             lastError: "",
             lastErrorAction: ""

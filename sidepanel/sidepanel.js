@@ -78,19 +78,38 @@ let localState = {
   ttsRunToken: 0,
   quickBarCollapsed: false,
   headerCollapsed: false,
-  lastScrollTop: 0
+  headerLockUntil: 0,
+  lastScrollTop: 0,
+  lastRenderedMsgKey: "",
+  lastRenderedMsgCount: 0
 };
 
 async function sendBg(payload) {
   return await chrome.runtime.sendMessage(payload);
 }
 
+function updateTopbarSubtitle() {
+  const cfg = localState.config;
+  const providerObj = localState.providers.find((p) => p.id === cfg?.providerId);
+  if (localState.headerCollapsed) {
+    const tabIcon = localState.aiTabStatus?.hasOpenTab ? "🟢" : "🟡";
+    els.tabSubtitle.textContent = `${providerObj?.name || "WebAI"} ${tabIcon} • нажмите ▼ чтобы развернуть`;
+  } else if (localState.activeTab?.title) {
+    els.tabSubtitle.textContent = localState.activeTab.title;
+  }
+}
+
 function setHeaderCollapsed(collapsed) {
-  localState.headerCollapsed = !!collapsed;
+  const next = !!collapsed;
+  if (localState.headerCollapsed !== next) {
+    localState.headerLockUntil = Date.now() + 360;
+  }
+  localState.headerCollapsed = next;
   els.appShell.classList.toggle("header-collapsed", localState.headerCollapsed);
   els.collapseHeaderBtn.textContent = localState.headerCollapsed ? "▼" : "▲";
   els.collapseHeaderBtn.setAttribute("aria-expanded", String(!localState.headerCollapsed));
   els.collapseHeaderBtn.title = localState.headerCollapsed ? "Развернуть шапку" : "Свернуть шапку";
+  updateTopbarSubtitle();
 }
 
 function populateVoiceSelect() {
@@ -210,13 +229,21 @@ function renderAiTabStatus() {
     return;
   }
   els.sessionPolicyBtn.classList.remove("hidden");
-  const isNewPolicy = cfg?.sessionPolicy === "always_new_chat";
-  els.sessionPolicyBtn.textContent = isNewPolicy ? "🆕 Новый чат" : "💬 Текущий чат";
+  const policy = cfg?.sessionPolicy || "new_on_new_page";
+  els.sessionPolicyBtn.textContent =
+    policy === "always_new_chat"
+      ? "🆕 Всегда новый"
+      : policy === "reuse_open"
+        ? "💬 Текущий чат"
+        : "🆕 При смене стр.";
 
   if (st.hasOpenTab) {
-    els.aiTabStatusText.textContent = isNewPolicy
-      ? `🟢 Вкладка открыта (начнёт новый чат): ${st.tabTitle}`
-      : `🟢 Пойдёт в открытый чат: ${st.tabTitle}`;
+    els.aiTabStatusText.textContent =
+      policy === "always_new_chat"
+        ? `🟢 Вкладка открыта (начнёт новый чат): ${st.tabTitle}`
+        : policy === "new_on_new_page"
+          ? `🟢 Вкладка открыта (новый чат при смене страницы): ${st.tabTitle}`
+          : `🟢 Пойдёт в открытый чат: ${st.tabTitle}`;
   } else {
     els.aiTabStatusText.textContent = "🟡 Вкладка ИИ не открыта — откройте заранее и войдите (или откроется при отправке)";
   }
@@ -419,6 +446,20 @@ function renderContextCard() {
 function renderMessages() {
   const st = localState.state;
   const msgs = st?.messages || [];
+  const lastMsg = msgs[msgs.length - 1];
+  const renderKey = `${msgs.length}:${lastMsg?.id || ""}:${lastMsg?.text?.length || 0}:${!!st?.isRunning}:${st?.streamingText?.length || 0}:${st?.statusText || ""}:${localState.speakingMessageId || ""}`;
+
+  if (renderKey === localState.lastRenderedMsgKey) {
+    return;
+  }
+
+  const prevScrollTop = els.messagesList.scrollTop;
+  const prevGapFromBottom = els.messagesList.scrollHeight - els.messagesList.scrollTop - els.messagesList.clientHeight;
+  const wasNearBottom = prevGapFromBottom < 90;
+  const addedNewMessage = msgs.length > localState.lastRenderedMsgCount;
+
+  localState.lastRenderedMsgKey = renderKey;
+  localState.lastRenderedMsgCount = msgs.length;
 
   if (msgs.length === 0 && !st?.isRunning) {
     els.messagesList.replaceChildren(els.emptyState);
@@ -513,7 +554,11 @@ function renderMessages() {
   }
 
   els.messagesList.replaceChildren(frag);
-  els.messagesList.scrollTop = els.messagesList.scrollHeight;
+  if (addedNewMessage || (st?.isRunning && wasNearBottom)) {
+    els.messagesList.scrollTop = els.messagesList.scrollHeight;
+  } else {
+    els.messagesList.scrollTop = prevScrollTop;
+  }
 }
 
 function renderAll() {
@@ -523,14 +568,7 @@ function renderAll() {
   renderAiTabStatus();
   renderQuickPrompts();
   renderAttachmentsBar();
-
-  const providerObj = localState.providers.find((p) => p.id === cfg?.providerId);
-  if (localState.headerCollapsed) {
-    const tabIcon = localState.aiTabStatus?.hasOpenTab ? "🟢" : "🟡";
-    els.tabSubtitle.textContent = `${providerObj?.name || "WebAI"} ${tabIcon} • нажмите ▼ чтобы развернуть`;
-  } else if (localState.activeTab?.title) {
-    els.tabSubtitle.textContent = localState.activeTab.title;
-  }
+  updateTopbarSubtitle();
 
   els.agentToggleChip.classList.toggle("active", !!cfg?.agentEnabled);
 
@@ -599,7 +637,6 @@ async function submitPrompt(customText = null) {
 
   if (localState.config?.autoCollapseHeader !== false) {
     setHeaderCollapsed(true);
-    renderAll();
   }
 
   await sendBg({
@@ -636,7 +673,9 @@ els.agentToggleChip.addEventListener("click", () => {
 });
 
 els.sessionPolicyBtn.addEventListener("click", () => {
-  const next = localState.config?.sessionPolicy === "always_new_chat" ? "reuse_open" : "always_new_chat";
+  const order = ["new_on_new_page", "reuse_open", "always_new_chat"];
+  const idx = order.indexOf(localState.config?.sessionPolicy || "new_on_new_page");
+  const next = order[(idx + 1) % order.length];
   sendBg({ action: "wchat_update_config", patch: { sessionPolicy: next } });
 });
 
@@ -666,27 +705,27 @@ els.attachCtxFileBtn.addEventListener("click", () => {
 
 els.collapseHeaderBtn.addEventListener("click", () => {
   setHeaderCollapsed(!localState.headerCollapsed);
-  renderAll();
 });
 
 els.brandArea.addEventListener("click", () => {
   if (localState.headerCollapsed) {
     setHeaderCollapsed(false);
-    renderAll();
   }
 });
 
 els.messagesList.addEventListener("scroll", () => {
   if (localState.config?.autoCollapseHeader === false) return;
+  if (Date.now() < localState.headerLockUntil) return;
   const st = els.messagesList.scrollTop;
   const maxScroll = els.messagesList.scrollHeight - els.messagesList.clientHeight;
-  if (maxScroll < 80) return;
-  if (st > 32 && st > localState.lastScrollTop + 6 && !localState.headerCollapsed) {
+  if (maxScroll < 90) {
+    localState.lastScrollTop = st;
+    return;
+  }
+  if (st > 48 && st > localState.lastScrollTop + 10 && !localState.headerCollapsed) {
     setHeaderCollapsed(true);
-    renderAll();
-  } else if (st <= 4 && localState.headerCollapsed) {
+  } else if (st <= 2 && localState.lastScrollTop > 4 && localState.headerCollapsed) {
     setHeaderCollapsed(false);
-    renderAll();
   }
   localState.lastScrollTop = st;
 });
@@ -810,7 +849,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 chrome.tabs.onActivated.addListener(() => refreshState(false));
 chrome.tabs.onUpdated.addListener((_, info) => {
-  if (info.status === "complete") refreshState(false);
+  if (info.url || info.status === "complete") refreshState(false);
 });
 
 if (window.speechSynthesis) {

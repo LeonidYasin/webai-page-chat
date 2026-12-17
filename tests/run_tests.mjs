@@ -6,6 +6,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import { PROVIDERS, getProviderById, tabMatchesProvider, normalizeHttpUrl } from "../src/providers.js";
+import { domExtractYouTubeTranscript } from "../src/extractors.js";
 import {
   splitTextIntoChunks,
   buildContextPrompt,
@@ -31,7 +32,7 @@ function readPngDimensions(filePath) {
 test("manifest.json is valid MV3 with matching icons and sidePanel action", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.1.1");
+  assert.equal(manifest.version, "1.1.2");
   assert.ok(!manifest.action?.default_popup, "action.default_popup must be omitted so chrome.action.onClicked fires");
   assert.ok(manifest.side_panel?.default_path);
   assert.ok(fs.existsSync(path.join(ROOT, manifest.side_panel.default_path)));
@@ -233,4 +234,63 @@ test("markdown-dom.js renders bold, tables, <think>, sanitizes URLs, and strips 
     45
   );
   assert.ok(chunksTts.length >= 2);
+});
+
+test("domExtractYouTubeTranscript recovers fresh Shorts playerResponse on SPA navigation", async () => {
+  const fnSource = domExtractYouTubeTranscript.toString();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    globalThis.window = {
+      location: {
+        href: "https://www.youtube.com/shorts/NEW_SHORTS_99",
+        origin: "https://www.youtube.com",
+        hostname: "www.youtube.com"
+      },
+      // Simulate stale SPA global from previous video
+      ytInitialPlayerResponse: {
+        videoDetails: { videoId: "OLD_VIDEO_11", title: "Old Video" },
+        captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "ru", baseUrl: "/old" }] } }
+      }
+    };
+    globalThis.document = {
+      title: "Old Video - YouTube",
+      documentElement: { lang: "ru" },
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+    globalThis.fetch = async (url) => {
+      if (url === "https://www.youtube.com/shorts/NEW_SHORTS_99") {
+        const freshPr = JSON.stringify({
+          videoDetails: { videoId: "NEW_SHORTS_99", title: "Fresh Shorts Clip" },
+          captions: {
+            playerCaptionsTracklistRenderer: {
+              captionTracks: [{ languageCode: "ru", baseUrl: "/api/timedtext?v=NEW_SHORTS_99" }]
+            }
+          }
+        });
+        return { ok: true, text: async () => `<html><script>var ytInitialPlayerResponse = ${freshPr};</script></html>` };
+      }
+      if (url.includes("NEW_SHORTS_99") && url.includes("fmt=json3")) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ events: [{ tStartMs: 2000, segs: [{ utf8: "Свежий текст Shorts" }] }] })
+        };
+      }
+      return { ok: false, text: async () => "" };
+    };
+
+    const runner = new Function(`return (${fnSource})`)();
+    const res = await runner({ includeTimestamps: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.videoId, "NEW_SHORTS_99");
+    assert.equal(res.title, "Fresh Shorts Clip");
+    assert.match(res.text, /\[00:02\] Свежий текст Shorts/);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.fetch = prevFetch;
+  }
 });
