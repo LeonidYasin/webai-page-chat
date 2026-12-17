@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { PROVIDERS, getProviderById, tabMatchesProvider, normalizeHttpUrl } from "../src/providers.js";
 import { domExtractYouTubeTranscript, domExtractSocialVideoCaptions, domExtractDownloadableVideoUrl } from "../src/extractors.js";
+import { domReadAssistantProgress } from "../src/webai-driver.js";
 import {
   splitTextIntoChunks,
   buildContextPrompt,
@@ -32,7 +33,7 @@ function readPngDimensions(filePath) {
 test("manifest.json is valid MV3 with matching icons and sidePanel action", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.2.1");
+  assert.equal(manifest.version, "1.2.2");
   assert.ok(!manifest.action?.default_popup, "action.default_popup must be omitted so chrome.action.onClicked fires");
   assert.ok(manifest.side_panel?.default_path);
   assert.ok(fs.existsSync(path.join(ROOT, manifest.side_panel.default_path)));
@@ -369,5 +370,55 @@ test("domExtractDownloadableVideoUrl prioritizes Facebook HD MP4 and detects blo
     assert.match(blobRes.error, /DASH\/MSE/);
   } finally {
     globalThis.document = prevDocument;
+  }
+});
+
+test("domReadAssistantProgress detects response when count < preCount after new chat and via promptNeedle fallback", () => {
+  const fnSource = domReadAssistantProgress.toString();
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+
+  try {
+    globalThis.window = { getComputedStyle: () => ({ display: "block", visibility: "visible" }) };
+
+    // Case 1: New chat switched after preCount=4 -> only 1 assistant block exists now
+    const fakeNode = {
+      nodeType: 1,
+      tagName: "DIV",
+      className: "ds-markdown",
+      innerText: "Вот готовое резюме ролика.",
+      textContent: "Вот готовое резюме ролика.",
+      childNodes: [{ nodeType: 3, nodeValue: "Вот готовое резюме ролика." }],
+      children: [],
+      getAttribute: () => null,
+      querySelector: () => null,
+      closest: () => null,
+      contains: () => false
+    };
+    globalThis.document = {
+      querySelectorAll: (sel) => (sel === ".ds-markdown" ? [fakeNode] : []),
+      querySelector: () => null
+    };
+    const runner = new Function(`return (${fnSource})`)();
+    const res1 = runner(getProviderById("deepseek"), 4, "Старый ответ");
+    assert.equal(res1.hasNewResponse, true);
+    assert.match(res1.text, /Вот готовое резюме/);
+
+    // Case 2: Selector missed class name, fallback finds response after promptNeedle in main text
+    globalThis.document = {
+      querySelectorAll: () => [],
+      querySelector: (sel) =>
+        sel === "main"
+          ? {
+              innerText: "Сделай краткое саммари этого видео\n\nГлавный вывод: архитектура стала проще и надёжнее."
+            }
+          : null
+    };
+    const res2 = runner(getProviderById("deepseek"), 0, "", "Сделай краткое саммари этого видео");
+    assert.equal(res2.hasNewResponse, true);
+    assert.match(res2.text, /Главный вывод: архитектура стала проще/);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
   }
 });

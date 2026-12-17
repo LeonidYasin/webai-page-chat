@@ -127,11 +127,16 @@ export async function domExtractYouTubeTranscript(options = {}) {
   }
 
   const videoId = extractVideoId(window.location.href);
+  const prevSaved = window.__webaiLastYtState || null;
+  const stalePrevDomText =
+    prevSaved && prevSaved.videoId && videoId && prevSaved.videoId !== videoId ? prevSaved.text || "" : "";
+
   let fullText = "";
   let segmentCount = 0;
   let source = "";
   let language = document.documentElement.lang || "";
   let resolvedTitle = "";
+  let cachedPageHtml = "";
 
   // 1. Prefer live playerResponse captionTracks in MAIN world (#shorts-player or #movie_player)
   try {
@@ -147,10 +152,10 @@ export async function domExtractYouTubeTranscript(options = {}) {
       try {
         const htmlResp = await fetch(window.location.href, { credentials: "same-origin" });
         if (htmlResp.ok) {
-          const html = await htmlResp.text();
+          cachedPageHtml = await htmlResp.text();
           const parsedPr =
-            extractJsonAfterMarker(html, "ytInitialPlayerResponse = ") ||
-            extractJsonAfterMarker(html, "var ytInitialPlayerResponse = ");
+            extractJsonAfterMarker(cachedPageHtml, "ytInitialPlayerResponse = ") ||
+            extractJsonAfterMarker(cachedPageHtml, "var ytInitialPlayerResponse = ");
           if (parsedPr && (!parsedPr.videoDetails?.videoId || parsedPr.videoDetails.videoId === videoId)) {
             pr = parsedPr;
             prVideoId = pr?.videoDetails?.videoId || "";
@@ -237,10 +242,54 @@ export async function domExtractYouTubeTranscript(options = {}) {
     }
   } catch (_) {}
 
-  // 2. Fallback to DOM transcript panel (already open or click "Show transcript")
+  // 1b. Try YouTube internal youtubei/v1/get_transcript endpoint for exact current videoId
+  if (!fullText && videoId && window.location.hostname.includes("youtube.com")) {
+    try {
+      const apiKey = window.ytcfg?.get?.("INNERTUBE_API_KEY") || "";
+      const ytCtx = window.ytcfg?.get?.("INNERTUBE_CONTEXT") || null;
+      if (apiKey && ytCtx) {
+        if (!cachedPageHtml) {
+          const r = await fetch(window.location.href, { credentials: "same-origin" }).catch(() => null);
+          if (r && r.ok) cachedPageHtml = await r.text();
+        }
+        const paramMatch = cachedPageHtml.match(/"getTranscriptEndpoint"\s*:\s*\{\s*"params"\s*:\s*"([^"]+)"/);
+        const trParams = paramMatch ? paramMatch[1] : "";
+        if (trParams) {
+          const trResp = await fetch(`/youtubei/v1/get_transcript?key=${encodeURIComponent(apiKey)}`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ context: ytCtx, params: trParams })
+          });
+          if (trResp.ok) {
+            const trJson = await trResp.json();
+            const segList =
+              trJson?.actions?.[0]?.updateEngagementPanelAction?.content?.transcriptRenderer?.content?.transcriptSearchPanelRenderer?.body?.transcriptSegmentListRenderer?.initialSegments ||
+              [];
+            const parts = [];
+            for (const item of segList) {
+              const seg = item?.transcriptSegmentRenderer;
+              if (!seg) continue;
+              const txt = (seg.snippet?.runs || []).map((r) => r.text || "").join("").replace(/\s+/g, " ").trim();
+              if (!txt) continue;
+              const ts = (seg.startTimeText?.simpleText || "").trim();
+              parts.push(includeTimestamps && ts ? `[${ts}] ${txt}` : txt);
+            }
+            if (parts.length > 0) {
+              fullText = parts.join(includeTimestamps ? "\n" : " ");
+              segmentCount = parts.length;
+              source = "youtubei_get_transcript";
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 2. Fallback to DOM transcript panel (reject stale segments from previous SPA video!)
   if (!fullText) {
     const existing = collectDomSegments();
-    if (existing.text) {
+    if (existing.text && existing.text !== stalePrevDomText) {
       fullText = existing.text;
       segmentCount = existing.count;
       source = "dom_panel";
@@ -288,10 +337,10 @@ export async function domExtractYouTubeTranscript(options = {}) {
         trBtn.scrollIntoView({ block: "center", behavior: "instant" });
         trBtn.click();
         clickedTranscriptBtn = true;
-        for (let i = 0; i < 14; i++) {
-          await sleep(300);
+        for (let i = 0; i < 16; i++) {
+          await sleep(320);
           const got = collectDomSegments();
-          if (got.text) {
+          if (got.text && got.text !== stalePrevDomText) {
             fullText = got.text;
             segmentCount = got.count;
             source = "dom_panel";
@@ -313,6 +362,10 @@ export async function domExtractYouTubeTranscript(options = {}) {
       error: "Не удалось найти субтитры или расшифровку для этого видео (возможно, у ролика отключены субтитры или нужно переключить m.youtube.com в ПК-версию)."
     };
   }
+
+  try {
+    window.__webaiLastYtState = { videoId, text: fullText };
+  } catch (_) {}
 
   const clipped = fullText.slice(0, maxChars);
   return {

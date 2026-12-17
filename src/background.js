@@ -36,7 +36,7 @@ const DEFAULT_CONFIG = {
   customWebUrl: "https://www.perplexity.ai/",
   contextMode: "auto", // auto | youtube | page | selection | none
   sessionPolicy: "new_on_new_page", // new_on_new_page | reuse_open | always_new_chat
-  autoCaptureOnNavigate: false,
+  autoCaptureOnNavigate: true,
   includeTimestamps: true,
   maxPromptChars: 42000,
   runAiInBackground: true,
@@ -454,7 +454,14 @@ async function ensureNewChatIfNeeded(aiTab, provider, forceNewChat = false) {
     await chrome.tabs.update(aiTab.id, { url: provider.newChatUrl });
     await waitForTabComplete(aiTab.id, 12000);
   }
-  await sleep(900);
+  // Wait for old assistant messages to clear from DOM so preCount doesn't capture stale messages
+  const clearDeadline = Date.now() + 3500;
+  while (Date.now() < clearDeadline) {
+    await sleep(300);
+    const check = await runInTab(aiTab.id, domReadAssistantProgress, [provider, 0, "", ""], "ISOLATED").catch(() => null);
+    if (check && check.count === 0) break;
+  }
+  await sleep(350);
 }
 
 async function runWebAiPrompt(provider, fullPrompt, config, attachments = [], startNewChat = false) {
@@ -505,15 +512,17 @@ async function runWebAiPrompt(provider, fullPrompt, config, attachments = [], st
   const startedAt = Date.now();
   const maxWaitMs = 300000;
   const firstTokenTimeoutMs = fullPrompt.length > 8000 ? 90000 : 45000;
+  const promptNeedle = String(fullPrompt || "").trim().slice(0, 48);
   let lastText = "";
   let stableTicks = 0;
+  let wokeBackgroundOnce = false;
 
   while (Date.now() - startedAt < maxWaitMs && !cancelWebPolling) {
     await sleep(650);
     const prog = await runInTab(
       aiTab.id,
       domReadAssistantProgress,
-      [provider, injected.preCount, injected.preLastText],
+      [provider, injected.preCount, injected.preLastText, promptNeedle],
       "ISOLATED"
     ).catch(() => null);
 
@@ -543,6 +552,20 @@ async function runWebAiPrompt(provider, fullPrompt, config, attachments = [], st
             : `${provider.name} обрабатывает контекст (${elapsedSec}с)…`
         });
       }
+
+      // If background React tab throttled rendering for ~18s, briefly wake & restore tab once to flush DOM
+      if (!wokeBackgroundOnce && !lastText && config.runAiInBackground && elapsedSec >= 18) {
+        wokeBackgroundOnce = true;
+        try {
+          const [prevActive] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          if (prevActive?.id && prevActive.id !== aiTab.id) {
+            await chrome.tabs.update(aiTab.id, { active: true });
+            await sleep(240);
+            await chrome.tabs.update(prevActive.id, { active: true });
+          }
+        } catch (_) {}
+      }
+
       if (!prog.isStreaming && Date.now() - startedAt > firstTokenTimeoutMs && !lastText) {
         const timeoutErr = new Error(
           `${provider.name} не начал ответ за ${Math.round(firstTokenTimeoutMs / 1000)} сек. Проверьте вкладку ИИ (возможно, вкладка уснула в фоне).`
@@ -1064,32 +1087,56 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-// ── Tab navigation detector for prompt hints & context refresh banner ──
+// ── Tab navigation detector for prompt hints & debounced auto-capture ──
+let navCaptureTimer = null;
+let lastAutoCaptureKey = "";
+
 async function checkPageChangeForTab(tab) {
   if (!tab?.url || !/^https?:\/\//i.test(tab.url) || isWebAiUrl(tab.url)) return;
   const state = await getChatState();
   const config = await getConfig();
   const nextUrl = normalizeCompareUrl(tab.url);
   const cachedUrl = state.cachedContext?.url ? normalizeCompareUrl(state.cachedContext.url) : "";
+  const captureKey = `${tab.id}:${nextUrl}`;
 
   if (cachedUrl && cachedUrl !== nextUrl) {
-    if (config.autoCaptureOnNavigate && !state.isRunning) {
-      captureContextFromTab(tab.id, null, false).catch(() => {});
-      return;
-    }
-    // Immediately clear stale context from previous page so it never leaks into a new page/Reels prompt
+    // Immediately clear stale context from previous page so it never leaks into a new page/video
     await saveChatState({
       cachedContext: null,
       chunkIndex: 0,
       lastError: "",
-      pageChangedNotice: {
-        url: tab.url,
-        title: tab.title || tab.url,
-        isYouTube: isYouTubeVideoUrl(tab.url)
-      }
+      pageChangedNotice: config.autoCaptureOnNavigate
+        ? null
+        : {
+            url: tab.url,
+            title: tab.title || tab.url,
+            isYouTube: isYouTubeVideoUrl(tab.url)
+          }
     });
   } else if (state.pageChangedNotice && cachedUrl === nextUrl) {
     await saveChatState({ pageChangedNotice: null });
+  }
+
+  if (config.autoCaptureOnNavigate && !state.isRunning && config.contextMode !== "none") {
+    if (cachedUrl !== nextUrl && lastAutoCaptureKey !== captureKey) {
+      lastAutoCaptureKey = captureKey;
+      if (navCaptureTimer) clearTimeout(navCaptureTimer);
+      navCaptureTimer = setTimeout(async () => {
+        navCaptureTimer = null;
+        try {
+          await captureContextFromTab(tab.id, null, false);
+        } catch (_) {}
+      }, 900);
+    }
+  } else if (state.pageChangedNotice && normalizeCompareUrl(state.pageChangedNotice.url) === nextUrl && tab.title) {
+    if (state.pageChangedNotice.title !== tab.title) {
+      await saveChatState({
+        pageChangedNotice: {
+          ...state.pageChangedNotice,
+          title: tab.title
+        }
+      });
+    }
   }
 }
 
@@ -1101,8 +1148,8 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
-  // Listen to info.url too (critical for YouTube Shorts / Instagram Reels SPA pushState navigation)
-  if ((info.url || info.status === "complete") && tab?.active) {
+  // Listen to info.url & info.title too (critical for YouTube / Shorts / Reels SPA pushState navigation)
+  if ((info.url || info.title || info.status === "complete") && tab?.active) {
     await checkPageChangeForTab(tab);
   }
 });

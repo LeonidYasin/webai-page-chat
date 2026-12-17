@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "WebAI Page & YouTube Chat",
   "short_name": "WebAI Chat",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Извлекает транскрипт YouTube или текст любой страницы и открывает чат с веб-ИИ (DeepSeek, Claude, ChatGPT, Qwen, Gemini, Grok и др.) в боковой или плавающей панели без локального сервера.",
   "icons": {
     "16": "icons/icon-16.png",

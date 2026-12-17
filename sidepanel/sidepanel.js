@@ -867,7 +867,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 chrome.tabs.onActivated.addListener(() => refreshState(false));
 chrome.tabs.onUpdated.addListener((_, info) => {
-  if (info.url || info.status === "complete") refreshState(false);
+  if (info.url || info.title || info.status === "complete") refreshState(false);
 });
 
 if (window.speechSynthesis) {

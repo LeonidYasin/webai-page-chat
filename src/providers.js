@@ -34,7 +34,9 @@ export const PROVIDERS = [
     assistantSelectors: [
       ".ds-markdown",
       '[class*="ds-markdown"]',
-      '[data-message-author-role="assistant"]'
+      '[data-message-author-role="assistant"]',
+      '[data-role="assistant"]',
+      '[class*="markdown"]'
     ],
     stopSelectors: [
       'button[aria-label*="stop" i]',

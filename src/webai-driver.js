@@ -404,7 +404,7 @@ export async function domInjectAndSubmitPrompt(provider, promptText) {
   };
 }
 
-export function domReadAssistantProgress(provider, preCount, preLastText) {
+export function domReadAssistantProgress(provider, preCount, preLastText, promptNeedle = "") {
   function isVisible(el) {
     if (!el) return false;
     const style = window.getComputedStyle(el);
@@ -604,14 +604,40 @@ export function domReadAssistantProgress(provider, preCount, preLastText) {
     }
   }
 
-  const hasNewResponse =
+  let hasNewResponse =
     count > preCount ||
+    (count > 0 && count < preCount && rawPlainText.length > 0) ||
     (count === preCount && count > 0 && rawPlainText.length > 0 && rawPlainText !== preLastText);
+
+  let finalText = text;
+  let finalPlain = rawPlainText;
+
+  // Fallback: if assistantSelectors missed a response (e.g. class change), look after promptNeedle in main chat text
+  if (!hasNewResponse && promptNeedle && String(promptNeedle).length >= 8) {
+    try {
+      const needle = String(promptNeedle).trim().slice(0, 48);
+      const chatRoot = document.querySelector("main") || document.body;
+      const fullVisible = (chatRoot?.innerText || "").trim();
+      const idx = fullVisible.lastIndexOf(needle);
+      if (idx >= 0) {
+        const tail = fullVisible.slice(idx + needle.length).trim();
+        // Strip common composer/footer text at the very bottom if present
+        const cleanedTail = tail
+          .replace(/(DeepThink|Search|R1|New chat|AI-generated, for reference only|Только для справки)[\s\S]*$/i, "")
+          .trim();
+        if (cleanedTail.length >= 12 && cleanedTail !== preLastText) {
+          hasNewResponse = true;
+          finalText = cleanedTail;
+          finalPlain = cleanedTail;
+        }
+      }
+    } catch (_) {}
+  }
 
   return {
     count,
-    text,
-    rawPlainText,
+    text: finalText,
+    rawPlainText: finalPlain,
     isStreaming,
     hasNewResponse
   };
