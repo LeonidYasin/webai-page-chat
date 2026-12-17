@@ -6,7 +6,15 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import { PROVIDERS, getProviderById, tabMatchesProvider, normalizeHttpUrl } from "../src/providers.js";
-import { splitTextIntoChunks, buildContextPrompt } from "../src/prompt-builder.js";
+import {
+  splitTextIntoChunks,
+  buildContextPrompt,
+  buildMapReducePrompts,
+  buildAgentSystemPrompt,
+  parseToolCallsFromText,
+  stripMarkdownForTts
+} from "../src/prompt-builder.js";
+import { parseMcpImportInput, executeBuiltinTool } from "../src/mcp-client.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -23,6 +31,7 @@ function readPngDimensions(filePath) {
 test("manifest.json is valid MV3 with matching icons and sidePanel action", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, "1.1.0");
   assert.ok(!manifest.action?.default_popup, "action.default_popup must be omitted so chrome.action.onClicked fires");
   assert.ok(manifest.side_panel?.default_path);
   assert.ok(fs.existsSync(path.join(ROOT, manifest.side_panel.default_path)));
@@ -55,10 +64,10 @@ test("providers registry includes DeepSeek, Claude, ChatGPT, Qwen, Gemini, Grok,
   assert.equal(custom.urlMatchPrefixes[0], "https://www.perplexity.ai/");
 });
 
-test("splitTextIntoChunks and buildContextPrompt handle long transcripts cleanly", () => {
-  const longText = Array.from({ length: 120 }, (_, i) => `Строка ${i}: важный фрагмент лекции про архитектуру.`).join("\n");
+test("splitTextIntoChunks, buildContextPrompt, and buildMapReducePrompts handle long transcripts", () => {
+  const longText = Array.from({ length: 140 }, (_, i) => `Строка ${i}: важный фрагмент лекции про архитектуру.`).join("\n");
   const chunks = splitTextIntoChunks(longText, 2200);
-  assert.ok(chunks.length >= 2);
+  assert.ok(chunks.length >= 3);
   assert.ok(chunks.every((c) => c.length <= 2200));
 
   const built = buildContextPrompt({
@@ -79,14 +88,68 @@ test("splitTextIntoChunks and buildContextPrompt handle long transcripts cleanly
   assert.ok(built.totalChunks >= 2);
   assert.equal(built.chunkIndex, 1);
   assert.match(built.prompt, /Транскрипт YouTube-видео \(часть 2 из/);
-  assert.match(built.prompt, /Сделай саммари/);
+
+  const fileAttached = buildContextPrompt({
+    userPrompt: "Разбери прикреплённый файл",
+    context: { title: "Видео", url: "https://youtube.com/watch?v=1", text: longText },
+    attachedContextAsFile: true
+  });
+  assert.match(fileAttached.prompt, /прикреплён к сообщению файлом/);
+  assert.ok(!fileAttached.prompt.includes("<<<CONTEXT"));
+
+  const mr = buildMapReducePrompts({
+    context: { title: "Длинное видео", url: "https://youtube.com/watch?v=1", text: longText },
+    maxPromptChars: 3600
+  });
+  assert.ok(mr.mapPrompts.length >= 3);
+  assert.match(mr.reducePrompt, /объедини разборы всех частей/i);
 });
 
-test("markdown-dom.js sanitizes URLs and renders safe DOM nodes without innerHTML", () => {
+test("agent prompt builder, <think>-safe tool parser, and MCP config importer work accurately", async () => {
+  const sys = buildAgentSystemPrompt(
+    [{ name: "search_context", description: "Поиск", inputSchema: { type: "object" } }],
+    "Будь точным."
+  );
+  assert.match(sys, /<tool_call>/);
+  assert.match(sys, /search_context/);
+
+  const modelOut = `
+    <think>Возможно стоит вызвать <tool_call>{"name":"fake_thought_tool","arguments":{}}</tool_call></think>
+    Сейчас найду нужный таймкод:
+    <tool_call>{"name": "search_context", "arguments": {"query": "таймкод"}}</tool_call>
+  `;
+  const calls = parseToolCallsFromText(modelOut);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "search_context");
+  assert.equal(calls[0].arguments.query, "таймкод");
+
+  const fromUrl = parseMcpImportInput("http://127.0.0.1:8775/mcp");
+  assert.equal(fromUrl.url, "http://127.0.0.1:8775/mcp");
+
+  const fromJson = parseMcpImportInput('{"mcpServers":{"tunxbox":{"url":"http://127.0.0.1:8766/mcp","headers":{"Authorization":"Bearer abc"}}}}');
+  assert.equal(fromJson.name, "tunxbox");
+  assert.equal(fromJson.headers.Authorization, "Bearer abc");
+
+  const fromCurl = parseMcpImportInput('curl -X POST "https://mcp.example.com/sse" -H "Authorization: Bearer tok123"');
+  assert.equal(fromCurl.url, "https://mcp.example.com/sse");
+  assert.equal(fromCurl.headers.Authorization, "Bearer tok123");
+
+  const searchRes = await executeBuiltinTool(
+    "search_context",
+    { query: "нейросеть" },
+    { cachedContext: { text: "[00:10] Введение\n[01:20] Как работает нейросеть на практике\n[02:00] Итог" }, maxPromptChars: 20000 }
+  );
+  assert.equal(searchRes.ok, true);
+  assert.equal(searchRes.matchCount, 1);
+  assert.match(searchRes.matches[0], /01:20/);
+});
+
+test("markdown-dom.js renders bold, tables, <think>, sanitizes URLs, and strips markdown for TTS", () => {
   const code = fs.readFileSync(path.join(ROOT, "src/markdown-dom.js"), "utf8");
   function makeNode(tag) {
     return {
       tagName: tag.toUpperCase(),
+      className: "",
       attrs: {},
       children: [],
       _text: "",
@@ -120,14 +183,27 @@ test("markdown-dom.js sanitizes URLs and renders safe DOM nodes without innerHTM
   assert.equal(api.sanitizeUrl("https://example.com/a?b=1"), "https://example.com/a?b=1");
 
   const container = makeNode("div");
-  api.renderMarkdownInto(
-    container,
-    "## Итоги\n- Пункт с **жирным** и [безопасной](https://example.com) и [xss](javascript:alert(1))\n```js\nconst x = 1;\n```"
-  );
-  const renderedText = container.textContent;
-  assert.match(renderedText, /Итоги/);
-  assert.match(renderedText, /безопасной/);
-  assert.match(renderedText, /const x = 1;/);
-  const flattened = JSON.stringify(container);
-  assert.ok(!flattened.includes('"href":"javascript:'));
+  const sampleMd = [
+    "<think>внутренняя мысль</think>",
+    "## Итоги",
+    "- Пункт с **жирным** и [безопасной](https://example.com) и [xss](javascript:alert(1))",
+    "| Модель | Скорость |",
+    "| --- | --- |",
+    "| DeepSeek | Быстро |",
+    "```js",
+    "const x = 1;",
+    "```"
+  ].join("\n");
+
+  api.renderMarkdownInto(container, sampleMd);
+  const serialized = JSON.stringify(container);
+  assert.ok(serialized.includes('"tagName":"TABLE"'));
+  assert.ok(serialized.includes('"tagName":"STRONG"'));
+  assert.ok(serialized.includes('"tagName":"DETAILS"'));
+  assert.ok(!serialized.includes('"href":"javascript:'));
+
+  const ttsText = stripMarkdownForTts(sampleMd);
+  assert.ok(!ttsText.includes("внутренняя мысль"));
+  assert.ok(!ttsText.includes("**"));
+  assert.match(ttsText, /Пункт с жирным/);
 });

@@ -1,7 +1,8 @@
 /**
  * Self-contained Web AI DOM automation drivers executed inside the AI provider tab
  * (e.g. chat.deepseek.com, claude.ai, chatgpt.com, chat.qwen.ai, gemini.google.com, grok.com).
- * No external server or API key required — uses the user's live browser session.
+ * Converts live DOM responses back into rich Markdown (preserving bold, headings, lists,
+ * tables, code blocks, links) and supports file attachments via <input type="file">.
  */
 
 export function domCheckWebAiReady(provider) {
@@ -81,6 +82,61 @@ export function domCheckWebAiReady(provider) {
   };
 }
 
+export async function domAttachFilesToWebAi(provider, filesPayload = []) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (!Array.isArray(filesPayload) || filesPayload.length === 0) {
+    return { ok: true, attachedCount: 0 };
+  }
+
+  function findFileInput() {
+    for (const sel of provider?.fileInputSelectors || ['input[type="file"]']) {
+      try {
+        const list = Array.from(document.querySelectorAll(sel));
+        if (list.length > 0) return list[list.length - 1];
+      } catch (_) {}
+    }
+    return document.querySelector('input[type="file"]');
+  }
+
+  const fileInput = findFileInput();
+  if (!fileInput) {
+    return {
+      ok: false,
+      error: `На странице ${provider?.name || "веб-ИИ"} не найдено поле загрузки файлов (<input type="file">).`
+    };
+  }
+
+  const dt = new DataTransfer();
+  for (const item of filesPayload) {
+    const b64 = String(item.base64 || "");
+    const binStr = atob(b64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    const file = new File([bytes], item.name || "context.txt", {
+      type: item.mimeType || "text/plain"
+    });
+    dt.items.add(file);
+  }
+
+  try {
+    fileInput.files = dt.files;
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Не удалось передать файлы в input: ${err?.message || String(err)}`
+    };
+  }
+
+  fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+  fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+  // Give the web chat UI time to upload/parse the attached file before submit
+  await sleep(1600);
+  return { ok: true, attachedCount: dt.files.length };
+}
+
 export async function domInjectAndSubmitPrompt(provider, promptText) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -135,7 +191,6 @@ export async function domInjectAndSubmitPrompt(provider, promptText) {
       } catch (_) {}
     }
 
-    // Geometric fallback near the chat composer
     const container =
       inputEl?.closest("form") ||
       inputEl?.closest('[class*="composer" i]') ||
@@ -245,7 +300,6 @@ export async function domInjectAndSubmitPrompt(provider, promptText) {
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     inputEl.dispatchEvent(new Event("change", { bubbles: true }));
   } else {
-    // Rich editors (ProseMirror, Quill, contenteditable)
     try {
       const sel = window.getSelection();
       if (sel) {
@@ -289,7 +343,7 @@ export async function domInjectAndSubmitPrompt(provider, promptText) {
     }
   }
 
-  await sleep(220);
+  await sleep(250);
 
   let sendBtn = findSendButton(inputEl);
   let submittedVia = "";
@@ -330,8 +384,7 @@ export async function domInjectAndSubmitPrompt(provider, promptText) {
     submittedVia = enterCalled ? "react_enter" : "keyboard_enter";
   }
 
-  await sleep(250);
-  // Check if text is still sitting inside input unsent — if so, retry send button once
+  await sleep(280);
   const remaining = isTextarea ? (inputEl.value || "") : (inputEl.innerText || inputEl.textContent || "");
   if (remaining.trim().length > 0 && remaining.trim() === text.trim()) {
     sendBtn = findSendButton(inputEl);
@@ -360,6 +413,134 @@ export function domReadAssistantProgress(provider, preCount, preLastText) {
     return r.width > 0 && r.height > 0;
   }
 
+  function inlineChildrenToMd(node) {
+    let out = "";
+    for (const child of node.childNodes || []) {
+      out += nodeToMd(child, { inline: true });
+    }
+    return out;
+  }
+
+  function tableToMd(tableEl) {
+    const rows = Array.from(tableEl.querySelectorAll("tr"));
+    if (rows.length === 0) return "";
+    const matrix = rows.map((tr) =>
+      Array.from(tr.querySelectorAll("th, td")).map((cell) =>
+        inlineChildrenToMd(cell).replace(/\|/g, "\\|").replace(/\s+/g, " ").trim()
+      )
+    );
+    const colCount = Math.max(...matrix.map((r) => r.length), 1);
+    const header = matrix[0];
+    while (header.length < colCount) header.push("");
+    const sep = Array(colCount).fill("---");
+    const lines = [
+      `| ${header.join(" | ")} |`,
+      `| ${sep.join(" | ")} |`
+    ];
+    for (let r = 1; r < matrix.length; r++) {
+      const row = matrix[r];
+      while (row.length < colCount) row.push("");
+      lines.push(`| ${row.join(" | ")} |`);
+    }
+    return `\n\n${lines.join("\n")}\n\n`;
+  }
+
+  function nodeToMd(node, ctx = {}) {
+    if (!node) return "";
+    if (node.nodeType === 3) {
+      return ctx.pre ? node.nodeValue || "" : (node.nodeValue || "").replace(/\s+/g, " ");
+    }
+    if (node.nodeType !== 1) return "";
+    const tag = node.tagName.toLowerCase();
+    if (tag === "button" || tag === "svg" || tag === "style" || tag === "script") return "";
+
+    // DeepSeek-R1 / Claude thinking blocks
+    const cls = typeof node.className === "string" ? node.className.toLowerCase() : "";
+    if (cls.includes("ds-think") || cls.includes("thinking-content") || node.getAttribute("data-testid") === "thinking") {
+      const inner = inlineChildrenToMd(node).trim();
+      return inner ? `\n\n<think>\n${inner}\n</think>\n\n` : "";
+    }
+
+    if (tag === "br") return "\n";
+    if (tag === "hr") return "\n\n---\n\n";
+    if (tag === "strong" || tag === "b") {
+      const t = inlineChildrenToMd(node).trim();
+      return t ? `**${t}**` : "";
+    }
+    if (tag === "em" || tag === "i") {
+      const t = inlineChildrenToMd(node).trim();
+      return t ? `*${t}*` : "";
+    }
+    if (tag === "code") {
+      if (node.parentElement && node.parentElement.tagName.toLowerCase() === "pre") {
+        return node.textContent || "";
+      }
+      const t = (node.textContent || "").trim();
+      return t ? `\`${t}\`` : "";
+    }
+    if (tag === "pre") {
+      const codeEl = node.querySelector("code");
+      const langMatch = (codeEl?.className || "").match(/language-([a-z0-9_-]+)/i);
+      const lang = langMatch ? langMatch[1] : "";
+      const codeTxt = (codeEl ? codeEl.textContent : node.textContent || "").replace(/\n+$/, "");
+      return `\n\n\`\`\`${lang}\n${codeTxt}\n\`\`\`\n\n`;
+    }
+    if (tag === "a") {
+      const href = node.getAttribute("href") || "";
+      const label = inlineChildrenToMd(node).trim();
+      if (href && /^https?:\/\//i.test(href) && label) {
+        return `[${label}](${href})`;
+      }
+      return label;
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      const lvl = Math.min(4, Number(tag[1]));
+      const t = inlineChildrenToMd(node).trim();
+      return t ? `\n\n${"#".repeat(lvl)} ${t}\n\n` : "";
+    }
+    if (tag === "blockquote") {
+      const inner = inlineChildrenToMd(node).trim();
+      if (!inner) return "";
+      const lines = inner.split("\n").map((l) => `> ${l.trim()}`);
+      return `\n\n${lines.join("\n")}\n\n`;
+    }
+    if (tag === "ul" || tag === "ol") {
+      const items = [];
+      let idx = 1;
+      for (const child of node.children) {
+        if (child.tagName.toLowerCase() !== "li") continue;
+        const itemText = inlineChildrenToMd(child).replace(/\n{2,}/g, "\n  ").trim();
+        if (!itemText) continue;
+        items.push(tag === "ol" ? `${idx}. ${itemText}` : `- ${itemText}`);
+        idx += 1;
+      }
+      return items.length ? `\n\n${items.join("\n")}\n\n` : "";
+    }
+    if (tag === "table") {
+      return tableToMd(node);
+    }
+    if (tag === "p") {
+      const t = inlineChildrenToMd(node).trim();
+      return t ? `\n\n${t}\n\n` : "";
+    }
+
+    let acc = "";
+    for (const child of node.childNodes || []) {
+      acc += nodeToMd(child, ctx);
+    }
+    if (tag === "div" && acc && !acc.endsWith("\n")) {
+      return `${acc}\n`;
+    }
+    return acc;
+  }
+
+  function extractFormattedMarkdown(rootNode) {
+    if (!rootNode) return "";
+    const md = nodeToMd(rootNode).replace(/\n{3,}/g, "\n\n").trim();
+    if (md.length >= 2) return md;
+    return (rootNode.innerText || rootNode.textContent || "").trim();
+  }
+
   const picked = [];
   for (const sel of provider?.assistantSelectors || []) {
     try {
@@ -377,7 +558,8 @@ export function domReadAssistantProgress(provider, preCount, preLastText) {
 
   const count = picked.length;
   const latestNode = count > 0 ? picked[count - 1] : null;
-  const text = latestNode ? (latestNode.innerText || latestNode.textContent || "").trim() : "";
+  const text = latestNode ? extractFormattedMarkdown(latestNode) : "";
+  const rawPlainText = latestNode ? (latestNode.innerText || latestNode.textContent || "").trim() : "";
 
   let isStreaming = false;
   for (const sel of provider?.stopSelectors || []) {
@@ -403,11 +585,12 @@ export function domReadAssistantProgress(provider, preCount, preLastText) {
 
   const hasNewResponse =
     count > preCount ||
-    (count === preCount && count > 0 && text.length > 0 && text !== preLastText);
+    (count === preCount && count > 0 && rawPlainText.length > 0 && rawPlainText !== preLastText);
 
   return {
     count,
     text,
+    rawPlainText,
     isStreaming,
     hasNewResponse
   };
@@ -430,4 +613,22 @@ export function domTriggerNewChat(provider) {
     } catch (_) {}
   }
   return { ok: false };
+}
+
+export function domClickReadAloud(provider) {
+  function isVisible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  for (const sel of provider?.readAloudSelectors || []) {
+    try {
+      const list = Array.from(document.querySelectorAll(sel)).filter(isVisible);
+      if (list.length > 0) {
+        list[list.length - 1].click();
+        return { ok: true };
+      }
+    } catch (_) {}
+  }
+  return { ok: false, error: "Кнопка озвучки на странице провайдера не найдена." };
 }

@@ -1,4 +1,4 @@
-import { splitTextIntoChunks } from "../src/prompt-builder.js";
+import { splitTextIntoChunks, stripMarkdownForTts } from "../src/prompt-builder.js";
 
 const els = {
   tabSubtitle: document.getElementById("tabSubtitle"),
@@ -7,24 +7,40 @@ const els = {
   newChatBtn: document.getElementById("newChatBtn"),
   settingsBtn: document.getElementById("settingsBtn"),
   providerSelect: document.getElementById("providerSelect"),
+  agentToggleChip: document.getElementById("agentToggleChip"),
   captureBtn: document.getElementById("captureBtn"),
+  aiTabStatusText: document.getElementById("aiTabStatusText"),
+  sessionPolicyBtn: document.getElementById("sessionPolicyBtn"),
   modeChips: Array.from(document.querySelectorAll(".mode-chips .chip")),
+  pageChangeBanner: document.getElementById("pageChangeBanner"),
+  pageChangeText: document.getElementById("pageChangeText"),
+  refreshContextBtn: document.getElementById("refreshContextBtn"),
+  dismissPageNoticeBtn: document.getElementById("dismissPageNoticeBtn"),
   contextCard: document.getElementById("contextCard"),
   contextTitle: document.getElementById("contextTitle"),
   contextStats: document.getElementById("contextStats"),
+  attachCtxFileBtn: document.getElementById("attachCtxFileBtn"),
   copyCtxBtn: document.getElementById("copyCtxBtn"),
   exportMdBtn: document.getElementById("exportMdBtn"),
   previewCtxBtn: document.getElementById("previewCtxBtn"),
   chunkBar: document.getElementById("chunkBar"),
+  fullSummaryBtn: document.getElementById("fullSummaryBtn"),
   chunkButtons: document.getElementById("chunkButtons"),
   contextPreviewBox: document.getElementById("contextPreviewBox"),
   settingsPanel: document.getElementById("settingsPanel"),
   sysInstructionInput: document.getElementById("sysInstructionInput"),
   maxCharsInput: document.getElementById("maxCharsInput"),
+  ttsRateSelect: document.getElementById("ttsRateSelect"),
   timestampsCheckbox: document.getElementById("timestampsCheckbox"),
   bgTabCheckbox: document.getElementById("bgTabCheckbox"),
+  autoCaptureCheckbox: document.getElementById("autoCaptureCheckbox"),
   fabCheckbox: document.getElementById("fabCheckbox"),
   customWebUrlInput: document.getElementById("customWebUrlInput"),
+  mcpImportInput: document.getElementById("mcpImportInput"),
+  mcpCustomNameInput: document.getElementById("mcpCustomNameInput"),
+  addMcpBtn: document.getElementById("addMcpBtn"),
+  mcpErrorBox: document.getElementById("mcpErrorBox"),
+  mcpServersList: document.getElementById("mcpServersList"),
   apiBaseUrlInput: document.getElementById("apiBaseUrlInput"),
   apiKeyInput: document.getElementById("apiKeyInput"),
   apiModelInput: document.getElementById("apiModelInput"),
@@ -36,7 +52,11 @@ const els = {
   errorOpenAiBtn: document.getElementById("errorOpenAiBtn"),
   messagesList: document.getElementById("messagesList"),
   emptyState: document.getElementById("emptyState"),
-  quickBtns: Array.from(document.querySelectorAll(".quick-btn")),
+  toggleQuickBarBtn: document.getElementById("toggleQuickBarBtn"),
+  quickPromptsRow: document.getElementById("quickPromptsRow"),
+  attachmentsBar: document.getElementById("attachmentsBar"),
+  filePickerInput: document.getElementById("filePickerInput"),
+  attachBtn: document.getElementById("attachBtn"),
   promptInput: document.getElementById("promptInput"),
   sendBtn: document.getElementById("sendBtn")
 };
@@ -45,11 +65,49 @@ let localState = {
   config: null,
   state: null,
   providers: [],
-  activeTab: null
+  activeTab: null,
+  aiTabStatus: null,
+  pendingAttachments: [],
+  attachContextAsFile: false,
+  speakingMessageId: null,
+  quickBarCollapsed: false
 };
 
 async function sendBg(payload) {
   return await chrome.runtime.sendMessage(payload);
+}
+
+function stopTts() {
+  try {
+    window.speechSynthesis?.cancel();
+  } catch (_) {}
+  localState.speakingMessageId = null;
+}
+
+function speakMessage(msgId, markdownText) {
+  if (!window.speechSynthesis) return;
+  if (localState.speakingMessageId === msgId) {
+    stopTts();
+    renderMessages();
+    return;
+  }
+  stopTts();
+  const plain = stripMarkdownForTts(markdownText);
+  if (!plain) return;
+  const utter = new SpeechSynthesisUtterance(plain);
+  utter.lang = /[а-яё]/i.test(plain) ? "ru-RU" : "en-US";
+  utter.rate = Number(localState.config?.ttsRate) || 1.05;
+  utter.onend = () => {
+    localState.speakingMessageId = null;
+    renderMessages();
+  };
+  utter.onerror = () => {
+    localState.speakingMessageId = null;
+    renderMessages();
+  };
+  localState.speakingMessageId = msgId;
+  renderMessages();
+  window.speechSynthesis.speak(utter);
 }
 
 function renderProviders() {
@@ -66,18 +124,168 @@ function renderProviders() {
   els.providerSelect.value = current;
 }
 
+function renderAiTabStatus() {
+  const st = localState.aiTabStatus;
+  const cfg = localState.config;
+  if (!st || st.kind === "api") {
+    els.aiTabStatusText.textContent = "🔌 Прямой OpenAI-совместимый API (вкладка не нужна)";
+    els.sessionPolicyBtn.classList.add("hidden");
+    return;
+  }
+  els.sessionPolicyBtn.classList.remove("hidden");
+  const isNewPolicy = cfg?.sessionPolicy === "always_new_chat";
+  els.sessionPolicyBtn.textContent = isNewPolicy ? "🆕 Новый чат" : "💬 Текущий чат";
+
+  if (st.hasOpenTab) {
+    els.aiTabStatusText.textContent = isNewPolicy
+      ? `🟢 Вкладка открыта (начнёт новый чат): ${st.tabTitle}`
+      : `🟢 Пойдёт в открытый чат: ${st.tabTitle}`;
+  } else {
+    els.aiTabStatusText.textContent = "🟡 Вкладка ИИ не открыта — откройте заранее и войдите (или откроется при отправке)";
+  }
+}
+
+function renderQuickPrompts() {
+  els.quickPromptsRow.classList.toggle("hidden", localState.quickBarCollapsed);
+  els.toggleQuickBarBtn.textContent = localState.quickBarCollapsed ? "Показать" : "Скрыть";
+  els.toggleQuickBarBtn.setAttribute("aria-expanded", String(!localState.quickBarCollapsed));
+  if (localState.quickBarCollapsed) return;
+
+  const isYt = localState.activeTab?.isYouTube || localState.state?.cachedContext?.kind === "youtube_transcript";
+  const presets = isYt
+    ? [
+        { label: "📌 Саммари", prompt: "Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы." },
+        { label: "📋 Резюме всего", action: "full_summary" },
+        { label: "⏱ Таймкоды", prompt: "Составь таймкоды и оглавление по основным темам с краткими пояснениями." },
+        { label: "🔍 Критика", prompt: "Выдели спорные утверждения, скрытые допущения и слабые места аргументации." },
+        { label: "💡 Просто", prompt: "Объясни суть видео простыми словами и приведи 3 практических вывода." }
+      ]
+    : [
+        { label: "📌 Кратко", prompt: "Сделай краткую структурированную выжимку главных мыслей и фактов страницы." },
+        { label: "📋 Резюме всего", action: "full_summary" },
+        { label: "📑 По пунктам", prompt: "Разбей материал на логические разделы и оформи ключевые тезисы списком." },
+        { label: "🔍 Факты и критика", prompt: "Проверь логику текста: выпиши ключевые факты, риски и спорные моменты." },
+        { label: "🌐 Перевести/упростить", prompt: "Переведи на понятный русский язык и объясни простыми словами." }
+      ];
+
+  const frag = document.createDocumentFragment();
+  for (const item of presets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "quick-btn";
+    btn.textContent = item.label;
+    btn.addEventListener("click", () => {
+      if (item.action === "full_summary") {
+        sendBg({ action: "wchat_run_full_summary" });
+      } else {
+        submitPrompt(item.prompt);
+      }
+    });
+    frag.appendChild(btn);
+  }
+  els.quickPromptsRow.replaceChildren(frag);
+}
+
+function renderAttachmentsBar() {
+  const hasAny = localState.pendingAttachments.length > 0 || localState.attachContextAsFile;
+  els.attachmentsBar.classList.toggle("hidden", !hasAny);
+  if (!hasAny) return;
+
+  const frag = document.createDocumentFragment();
+  if (localState.attachContextAsFile) {
+    const chip = document.createElement("span");
+    chip.className = "att-chip";
+    chip.textContent = "📄 Весь контекст как .txt ";
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.textContent = "×";
+    rm.addEventListener("click", () => {
+      localState.attachContextAsFile = false;
+      renderAttachmentsBar();
+      renderContextCard();
+    });
+    chip.appendChild(rm);
+    frag.appendChild(chip);
+  }
+
+  localState.pendingAttachments.forEach((att, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "att-chip";
+    chip.textContent = `📎 ${att.name} `;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.textContent = "×";
+    rm.addEventListener("click", () => {
+      localState.pendingAttachments.splice(idx, 1);
+      renderAttachmentsBar();
+    });
+    chip.appendChild(rm);
+    frag.appendChild(chip);
+  });
+
+  els.attachmentsBar.replaceChildren(frag);
+}
+
+function renderMcpServersList() {
+  const servers = localState.config?.mcpServers || [];
+  if (servers.length === 0) {
+    const p = document.createElement("p");
+    p.className = "muted-note";
+    p.textContent = "Внешние MCP-серверы пока не добавлены.";
+    els.mcpServersList.replaceChildren(p);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const srv of servers) {
+    const card = document.createElement("div");
+    card.className = "mcp-card";
+
+    const info = document.createElement("div");
+    info.className = "mcp-card-info";
+    const title = document.createElement("strong");
+    title.textContent = `${srv.enabled ? "🟢" : "⚪"} ${srv.name}`;
+    const sub = document.createElement("span");
+    sub.className = "muted-note";
+    sub.textContent = `${srv.url} • инстр.: ${(srv.tools || []).length}`;
+    info.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "context-tools";
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "mini-btn";
+    toggleBtn.textContent = srv.enabled ? "Выкл" : "Вкл";
+    toggleBtn.addEventListener("click", () => sendBg({ action: "wchat_mcp_toggle_server", serverId: srv.id }));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "mini-btn";
+    delBtn.textContent = "🗑";
+    delBtn.addEventListener("click", () => sendBg({ action: "wchat_mcp_remove_server", serverId: srv.id }));
+
+    actions.append(toggleBtn, delBtn);
+    card.append(info, actions);
+    frag.appendChild(card);
+  }
+  els.mcpServersList.replaceChildren(frag);
+}
+
 function syncSettingsFields() {
   const cfg = localState.config;
   if (!cfg) return;
   els.sysInstructionInput.value = cfg.systemInstruction || "";
-  els.maxCharsInput.value = cfg.maxPromptChars || 28000;
+  els.maxCharsInput.value = cfg.maxPromptChars || 42000;
+  els.ttsRateSelect.value = String(cfg.ttsRate || 1.05);
   els.timestampsCheckbox.checked = cfg.includeTimestamps !== false;
   els.bgTabCheckbox.checked = cfg.runAiInBackground !== false;
+  els.autoCaptureCheckbox.checked = !!cfg.autoCaptureOnNavigate;
   els.fabCheckbox.checked = cfg.showFloatingFab !== false;
   els.customWebUrlInput.value = cfg.customWebUrl || "";
   els.apiBaseUrlInput.value = cfg.apiBaseUrl || "";
   els.apiKeyInput.value = cfg.apiKey || "";
   els.apiModelInput.value = cfg.apiModel || "";
+  renderMcpServersList();
 }
 
 function renderContextCard() {
@@ -100,9 +308,12 @@ function renderContextCard() {
   const parts = [kindLabel, `${ctx.totalChars.toLocaleString("ru-RU")} симв.`];
   if (ctx.language) parts.push(ctx.language.toUpperCase());
   els.contextStats.textContent = parts.join(" • ");
-  els.contextPreviewBox.textContent = ctx.text.slice(0, 12000) + (ctx.text.length > 12000 ? "\n\n…(показаны первые 12 000 симв.)" : "");
+  els.contextPreviewBox.textContent =
+    ctx.text.slice(0, 12000) + (ctx.text.length > 12000 ? "\n\n…(показаны первые 12 000 симв.)" : "");
 
-  const chunks = splitTextIntoChunks(ctx.text, Math.max(3000, Number(cfg?.maxPromptChars || 28000) - 900));
+  els.attachCtxFileBtn.classList.toggle("btn-accent-mini", localState.attachContextAsFile);
+
+  const chunks = splitTextIntoChunks(ctx.text, Math.max(3000, Number(cfg?.maxPromptChars || 42000) - 900));
   if (chunks.length > 1) {
     els.chunkBar.classList.remove("hidden");
     const activeIdx = Math.min(localState.state?.chunkIndex || 0, chunks.length - 1);
@@ -142,6 +353,20 @@ function renderMessages() {
       meta.textContent = m.providerName || "WebAI";
       card.appendChild(meta);
 
+      if (Array.isArray(m.toolLogs) && m.toolLogs.length > 0) {
+        const logsBox = document.createElement("details");
+        logsBox.className = "tool-logs-box";
+        const sum = document.createElement("summary");
+        sum.textContent = `🔧 Выполнено инструментов: ${m.toolLogs.length}`;
+        logsBox.appendChild(sum);
+        for (const tl of m.toolLogs) {
+          const pre = document.createElement("pre");
+          pre.textContent = `${tl.toolName}(${tl.argumentsJson})\n→ ${tl.resultJson}`;
+          logsBox.appendChild(pre);
+        }
+        card.appendChild(logsBox);
+      }
+
       const body = document.createElement("div");
       body.className = "msg-body";
       globalThis.__WebAiMarkdown.renderMarkdownInto(body, m.text || "");
@@ -149,6 +374,21 @@ function renderMessages() {
 
       const actions = document.createElement("div");
       actions.className = "msg-actions";
+
+      const isSpeaking = localState.speakingMessageId === m.id;
+      const ttsBtn = document.createElement("button");
+      ttsBtn.type = "button";
+      ttsBtn.className = isSpeaking ? "mini-btn btn-accent-mini" : "mini-btn";
+      ttsBtn.textContent = isSpeaking ? "⏹ Стоп" : "🔊 Озвучить";
+      ttsBtn.addEventListener("click", () => speakMessage(m.id, m.text || ""));
+
+      const nativeTtsBtn = document.createElement("button");
+      nativeTtsBtn.type = "button";
+      nativeTtsBtn.className = "mini-btn";
+      nativeTtsBtn.textContent = "🔊 Вкладка";
+      nativeTtsBtn.title = "Нажать кнопку озвучки прямо во вкладке DeepSeek/ChatGPT";
+      nativeTtsBtn.addEventListener("click", () => sendBg({ action: "wchat_native_tts" }));
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "mini-btn";
@@ -160,10 +400,15 @@ function renderMessages() {
           copyBtn.textContent = "Копировать";
         }, 1500);
       });
-      actions.appendChild(copyBtn);
+
+      actions.append(ttsBtn, nativeTtsBtn, copyBtn);
       card.appendChild(actions);
     } else {
-      card.textContent = m.text || "";
+      const attSuffix =
+        Array.isArray(m.attachmentNames) && m.attachmentNames.length > 0
+          ? `\n[${m.attachmentNames.map((n) => `📎 ${n}`).join(", ")}]`
+          : "";
+      card.textContent = (m.text || "") + attSuffix;
     }
     frag.appendChild(card);
   }
@@ -191,14 +436,26 @@ function renderAll() {
   const cfg = localState.config;
   const st = localState.state;
   renderProviders();
+  renderAiTabStatus();
+  renderQuickPrompts();
+  renderAttachmentsBar();
 
   if (localState.activeTab?.title) {
     els.tabSubtitle.textContent = localState.activeTab.title;
   }
 
+  els.agentToggleChip.classList.toggle("active", !!cfg?.agentEnabled);
+
   const mode = cfg?.contextMode || "auto";
   for (const btn of els.modeChips) {
     btn.classList.toggle("active", btn.dataset.mode === mode);
+  }
+
+  if (st?.pageChangedNotice?.title) {
+    els.pageChangeBanner.classList.remove("hidden");
+    els.pageChangeText.textContent = `Новая страница: ${st.pageChangedNotice.title}`;
+  } else {
+    els.pageChangeBanner.classList.add("hidden");
   }
 
   if (st?.isRunning || st?.statusText) {
@@ -231,6 +488,7 @@ async function refreshState(syncInputs = false) {
   localState.state = res.state;
   localState.providers = res.providers || [];
   localState.activeTab = res.activeTab || null;
+  localState.aiTabStatus = res.aiTabStatus || null;
   if (syncInputs) syncSettingsFields();
   renderAll();
 }
@@ -245,12 +503,48 @@ async function submitPrompt(customText = null) {
   if (!customText) {
     els.promptInput.value = "";
   }
-  await sendBg({ action: "wchat_send_prompt", prompt: text });
+  const attachments = [...localState.pendingAttachments];
+  const attachContextAsFile = localState.attachContextAsFile;
+  localState.pendingAttachments = [];
+  localState.attachContextAsFile = false;
+  renderAttachmentsBar();
+
+  await sendBg({
+    action: "wchat_send_prompt",
+    prompt: text,
+    options: { attachments, attachContextAsFile }
+  });
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      const idx = dataUrl.indexOf(",");
+      resolve({
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        base64: idx >= 0 ? dataUrl.slice(idx + 1) : ""
+      });
+    };
+    reader.onerror = () => reject(reader.error || new Error("Read error"));
+    reader.readAsDataURL(file);
+  });
 }
 
 // Event bindings
 els.providerSelect.addEventListener("change", () => {
   sendBg({ action: "wchat_update_config", patch: { providerId: els.providerSelect.value } });
+});
+
+els.agentToggleChip.addEventListener("click", () => {
+  sendBg({ action: "wchat_update_config", patch: { agentEnabled: !localState.config?.agentEnabled } });
+});
+
+els.sessionPolicyBtn.addEventListener("click", () => {
+  const next = localState.config?.sessionPolicy === "always_new_chat" ? "reuse_open" : "always_new_chat";
+  sendBg({ action: "wchat_update_config", patch: { sessionPolicy: next } });
 });
 
 for (const chip of els.modeChips) {
@@ -264,10 +558,26 @@ els.captureBtn.addEventListener("click", async () => {
   await refreshState(false);
 });
 
+els.refreshContextBtn.addEventListener("click", async () => {
+  await sendBg({ action: "wchat_capture_context" });
+  await refreshState(false);
+});
+
+els.dismissPageNoticeBtn.addEventListener("click", () => sendBg({ action: "wchat_dismiss_page_notice" }));
+els.fullSummaryBtn.addEventListener("click", () => sendBg({ action: "wchat_run_full_summary" }));
+els.attachCtxFileBtn.addEventListener("click", () => {
+  localState.attachContextAsFile = !localState.attachContextAsFile;
+  renderAttachmentsBar();
+  renderContextCard();
+});
+
 els.focusAiBtn.addEventListener("click", () => sendBg({ action: "wchat_focus_ai_tab" }));
 els.errorOpenAiBtn.addEventListener("click", () => sendBg({ action: "wchat_focus_ai_tab" }));
 els.toggleOverlayBtn.addEventListener("click", () => sendBg({ action: "wchat_toggle_overlay" }));
-els.newChatBtn.addEventListener("click", () => sendBg({ action: "wchat_new_ai_chat" }));
+els.newChatBtn.addEventListener("click", () => {
+  stopTts();
+  sendBg({ action: "wchat_new_ai_chat" });
+});
 
 els.settingsBtn.addEventListener("click", () => {
   const opening = els.settingsPanel.classList.contains("hidden");
@@ -275,14 +585,38 @@ els.settingsBtn.addEventListener("click", () => {
   els.settingsPanel.classList.toggle("hidden");
 });
 
+els.addMcpBtn.addEventListener("click", async () => {
+  els.mcpErrorBox.classList.add("hidden");
+  const rawInput = els.mcpImportInput.value.trim();
+  if (!rawInput) return;
+  els.addMcpBtn.textContent = "Проверка…";
+  const res = await sendBg({
+    action: "wchat_mcp_add_or_test",
+    rawInput,
+    customName: els.mcpCustomNameInput.value.trim()
+  }).catch((e) => ({ ok: false, error: e?.message || String(e) }));
+  els.addMcpBtn.textContent = "+ Добавить и проверить";
+  if (res?.ok) {
+    els.mcpImportInput.value = "";
+    els.mcpCustomNameInput.value = "";
+    localState.config = res.config;
+    renderMcpServersList();
+  } else {
+    els.mcpErrorBox.textContent = res?.error || "Ошибка подключения к MCP";
+    els.mcpErrorBox.classList.remove("hidden");
+  }
+});
+
 els.saveSettingsBtn.addEventListener("click", async () => {
   await sendBg({
     action: "wchat_update_config",
     patch: {
       systemInstruction: els.sysInstructionInput.value.trim(),
-      maxPromptChars: Number(els.maxCharsInput.value) || 28000,
+      maxPromptChars: Number(els.maxCharsInput.value) || 42000,
+      ttsRate: Number(els.ttsRateSelect.value) || 1.05,
       includeTimestamps: els.timestampsCheckbox.checked,
       runAiInBackground: els.bgTabCheckbox.checked,
+      autoCaptureOnNavigate: els.autoCaptureCheckbox.checked,
       showFloatingFab: els.fabCheckbox.checked,
       customWebUrl: els.customWebUrlInput.value.trim(),
       apiBaseUrl: els.apiBaseUrlInput.value.trim(),
@@ -318,9 +652,21 @@ els.previewCtxBtn.addEventListener("click", () => {
   els.previewCtxBtn.setAttribute("aria-expanded", String(!hidden));
 });
 
-for (const btn of els.quickBtns) {
-  btn.addEventListener("click", () => submitPrompt(btn.dataset.prompt));
-}
+els.toggleQuickBarBtn.addEventListener("click", () => {
+  localState.quickBarCollapsed = !localState.quickBarCollapsed;
+  renderQuickPrompts();
+});
+
+els.attachBtn.addEventListener("click", () => els.filePickerInput.click());
+els.filePickerInput.addEventListener("change", async () => {
+  const files = Array.from(els.filePickerInput.files || []);
+  for (const f of files) {
+    const encoded = await readFileAsBase64(f);
+    localState.pendingAttachments.push(encoded);
+  }
+  els.filePickerInput.value = "";
+  renderAttachmentsBar();
+});
 
 els.sendBtn.addEventListener("click", () => submitPrompt());
 els.promptInput.addEventListener("keydown", (e) => {
@@ -334,6 +680,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "webai_state_updated") {
     localState.config = msg.config;
     localState.state = msg.state;
+    if (msg.aiTabStatus) localState.aiTabStatus = msg.aiTabStatus;
+    renderMcpServersList();
     renderAll();
   }
 });

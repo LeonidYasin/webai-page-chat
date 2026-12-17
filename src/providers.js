@@ -1,6 +1,6 @@
 /**
  * Registry of supported Web AI chat providers and Direct API mode.
- * Shared by background service worker and side panel UI.
+ * Shared by background service worker and UI.
  */
 
 export const PROVIDERS = [
@@ -11,7 +11,7 @@ export const PROVIDERS = [
     homeUrl: "https://chat.deepseek.com/",
     newChatUrl: "https://chat.deepseek.com/",
     urlMatchPrefixes: ["https://chat.deepseek.com/"],
-    recommendedMaxChars: 36000,
+    recommendedMaxChars: 48000,
     inputSelectors: [
       "textarea#chat-input",
       'textarea[placeholder*="DeepSeek" i]',
@@ -25,11 +25,11 @@ export const PROVIDERS = [
       'button[aria-label*="send" i]',
       'button[aria-label*="отправ" i]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       'a[href="/"]',
       '[aria-label*="New chat" i]',
-      '[aria-label*="Новый чат" i]',
-      'button:has(svg)'
+      '[aria-label*="Новый чат" i]'
     ],
     assistantSelectors: [
       ".ds-markdown",
@@ -41,6 +41,11 @@ export const PROVIDERS = [
       'button[aria-label*="стоп" i]',
       'div[role="button"][aria-label*="stop" i]',
       '[class*="stop-generating" i]'
+    ],
+    readAloudSelectors: [
+      'button[aria-label*="read aloud" i]',
+      'button[aria-label*="озвуч" i]',
+      'button[aria-label*="speak" i]'
     ]
   },
   {
@@ -50,7 +55,7 @@ export const PROVIDERS = [
     homeUrl: "https://claude.ai/new",
     newChatUrl: "https://claude.ai/new",
     urlMatchPrefixes: ["https://claude.ai/"],
-    recommendedMaxChars: 48000,
+    recommendedMaxChars: 60000,
     inputSelectors: [
       'div.ProseMirror[contenteditable="true"]',
       'fieldset div[contenteditable="true"]',
@@ -63,6 +68,7 @@ export const PROVIDERS = [
       'button[aria-label*="Отправ" i]',
       'button[data-testid="send-button"]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       'a[href="/new"]',
       'button[aria-label*="New chat" i]'
@@ -77,7 +83,8 @@ export const PROVIDERS = [
       'button[aria-label*="Stop response" i]',
       'button[aria-label*="Stop" i]',
       'button[data-testid="stop-button"]'
-    ]
+    ],
+    readAloudSelectors: []
   },
   {
     id: "chatgpt",
@@ -86,7 +93,7 @@ export const PROVIDERS = [
     homeUrl: "https://chatgpt.com/",
     newChatUrl: "https://chatgpt.com/",
     urlMatchPrefixes: ["https://chatgpt.com/", "https://chat.openai.com/"],
-    recommendedMaxChars: 36000,
+    recommendedMaxChars: 48000,
     inputSelectors: [
       "#prompt-textarea",
       'div#prompt-textarea[contenteditable="true"]',
@@ -99,6 +106,7 @@ export const PROVIDERS = [
       'button[aria-label*="Send prompt" i]',
       'button[aria-label*="Send" i]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       'a[href="/"]',
       'button[data-testid="create-new-chat-button"]',
@@ -113,6 +121,10 @@ export const PROVIDERS = [
       'button[data-testid="stop-button"]',
       'button[aria-label*="Stop streaming" i]',
       'button[aria-label*="Stop" i]'
+    ],
+    readAloudSelectors: [
+      'button[data-testid="voice-play-turn-action-button"]',
+      'button[aria-label*="Read aloud" i]'
     ]
   },
   {
@@ -122,7 +134,7 @@ export const PROVIDERS = [
     homeUrl: "https://chat.qwen.ai/",
     newChatUrl: "https://chat.qwen.ai/",
     urlMatchPrefixes: ["https://chat.qwen.ai/", "https://qianwen.aliyun.com/"],
-    recommendedMaxChars: 36000,
+    recommendedMaxChars: 48000,
     inputSelectors: [
       "textarea#chat-input",
       'textarea[placeholder*="Qwen" i]',
@@ -137,6 +149,7 @@ export const PROVIDERS = [
       'button[aria-label*="Send" i]',
       '[class*="send-btn" i]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       '[class*="new-chat" i]',
       'button[aria-label*="New chat" i]'
@@ -151,7 +164,8 @@ export const PROVIDERS = [
       'button[aria-label*="Stop" i]',
       '[class*="stop-btn" i]',
       '[class*="stopButton" i]'
-    ]
+    ],
+    readAloudSelectors: []
   },
   {
     id: "gemini",
@@ -160,7 +174,7 @@ export const PROVIDERS = [
     homeUrl: "https://gemini.google.com/app",
     newChatUrl: "https://gemini.google.com/app",
     urlMatchPrefixes: ["https://gemini.google.com/"],
-    recommendedMaxChars: 48000,
+    recommendedMaxChars: 64000,
     inputSelectors: [
       'rich-textarea .ql-editor[contenteditable="true"]',
       'div.ql-editor[contenteditable="true"]',
@@ -173,6 +187,7 @@ export const PROVIDERS = [
       'button[aria-label*="Send" i]',
       'button[aria-label*="Отправ" i]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       'a[href="/app"]',
       'button[aria-label*="New chat" i]'
@@ -186,6 +201,9 @@ export const PROVIDERS = [
       'button[aria-label*="Stop response" i]',
       'button[aria-label*="Stop" i]',
       "button.stop-button"
+    ],
+    readAloudSelectors: [
+      'button[aria-label*="Listen" i]'
     ]
   },
   {
@@ -195,7 +213,7 @@ export const PROVIDERS = [
     homeUrl: "https://grok.com/",
     newChatUrl: "https://grok.com/",
     urlMatchPrefixes: ["https://grok.com/", "https://x.com/i/grok"],
-    recommendedMaxChars: 36000,
+    recommendedMaxChars: 48000,
     inputSelectors: [
       'textarea[aria-label*="Ask" i]',
       "textarea",
@@ -206,6 +224,7 @@ export const PROVIDERS = [
       'button[aria-label*="Send" i]',
       'button[aria-label*="Submit" i]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       'a[href="/"]',
       'button[aria-label*="New chat" i]'
@@ -217,7 +236,8 @@ export const PROVIDERS = [
     ],
     stopSelectors: [
       'button[aria-label*="Stop" i]'
-    ]
+    ],
+    readAloudSelectors: []
   },
   {
     id: "custom_web",
@@ -226,7 +246,7 @@ export const PROVIDERS = [
     homeUrl: "https://www.perplexity.ai/",
     newChatUrl: "https://www.perplexity.ai/",
     urlMatchPrefixes: [],
-    recommendedMaxChars: 24000,
+    recommendedMaxChars: 32000,
     inputSelectors: [
       "textarea#chat-input",
       'div.ProseMirror[contenteditable="true"]',
@@ -241,6 +261,7 @@ export const PROVIDERS = [
       'button[aria-label*="Submit" i]',
       'button[aria-label*="Отправ" i]'
     ],
+    fileInputSelectors: ['input[type="file"]'],
     newChatSelectors: [
       'button[aria-label*="New" i]',
       'a[href="/"]'
@@ -254,7 +275,8 @@ export const PROVIDERS = [
     stopSelectors: [
       'button[aria-label*="Stop" i]',
       'button[aria-label*="Стоп" i]'
-    ]
+    ],
+    readAloudSelectors: []
   },
   {
     id: "api_custom",
@@ -263,12 +285,14 @@ export const PROVIDERS = [
     homeUrl: "",
     newChatUrl: "",
     urlMatchPrefixes: [],
-    recommendedMaxChars: 48000,
+    recommendedMaxChars: 60000,
     inputSelectors: [],
     sendSelectors: [],
+    fileInputSelectors: [],
     newChatSelectors: [],
     assistantSelectors: [],
-    stopSelectors: []
+    stopSelectors: [],
+    readAloudSelectors: []
   }
 ];
 

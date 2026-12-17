@@ -14,7 +14,7 @@
     :host {
       all: initial;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      color: #f1f5f9;
+      color: #e2e8f0;
       font-size: 13px;
     }
     * { box-sizing: border-box; }
@@ -44,17 +44,17 @@
     }
     .drawer {
       position: fixed;
-      right: 12px;
-      bottom: 12px;
-      width: min(420px, calc(100vw - 20px));
-      height: min(70dvh, 580px);
-      max-height: calc(100dvh - 20px);
+      right: 10px;
+      bottom: 10px;
+      width: min(440px, calc(100vw - 18px));
+      height: min(74dvh, 620px);
+      max-height: calc(100dvh - 18px);
       display: none;
       flex-direction: column;
       background: #0b1120;
       border: 1px solid #334155;
       border-radius: 16px;
-      box-shadow: 0 14px 40px rgba(0,0,0,0.68);
+      box-shadow: 0 14px 40px rgba(0,0,0,0.72);
       overflow: hidden;
       z-index: 2147483647;
     }
@@ -62,7 +62,7 @@
     .header {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       padding: 8px 10px;
       background: #111827;
       border-bottom: 1px solid #334155;
@@ -71,6 +71,7 @@
       flex: 1;
       font-size: 13px;
       font-weight: 700;
+      color: #ffffff;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -80,8 +81,8 @@
       color: #e2e8f0;
       border: 1px solid #334155;
       border-radius: 8px;
-      padding: 4px 8px;
-      font-size: 12px;
+      padding: 4px 7px;
+      font-size: 11.5px;
       cursor: pointer;
     }
     .btn:hover { background: #334155; }
@@ -101,19 +102,37 @@
     }
     .row {
       display: flex;
-      gap: 6px;
+      gap: 5px;
       align-items: center;
       flex-wrap: wrap;
     }
     .select {
       flex: 1;
-      min-width: 140px;
+      min-width: 120px;
       background: #1e293b;
-      color: #f8fafc;
+      color: #ffffff;
       border: 1px solid #334155;
       border-radius: 8px;
-      padding: 5px 8px;
+      padding: 5px 7px;
       font-size: 12px;
+    }
+    .ai-tab-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: #131c31;
+      border: 1px solid #1e293b;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .ai-tab-status span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
     }
     .chip {
       background: #1e293b;
@@ -130,6 +149,17 @@
       color: #ffffff;
       font-weight: 600;
     }
+    .page-notice {
+      padding: 6px 10px;
+      background: #172554;
+      border-bottom: 1px solid #2563eb;
+      color: #dbeafe;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
     .ctx-bar {
       padding: 6px 10px;
       background: #131e35;
@@ -137,15 +167,17 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 5px;
       font-size: 11px;
       color: #5eead4;
+      flex-wrap: wrap;
     }
     .ctx-label {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       flex: 1;
+      min-width: 140px;
     }
     .settings {
       padding: 8px 10px;
@@ -155,7 +187,7 @@
       flex-direction: column;
       gap: 6px;
       font-size: 11px;
-      max-height: 220px;
+      max-height: 240px;
       overflow-y: auto;
     }
     .input {
@@ -198,16 +230,13 @@
       margin: auto 0;
       text-align: center;
       color: #94a3b8;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
       font-size: 12px;
     }
     .msg {
-      max-width: 92%;
-      padding: 8px 10px;
+      max-width: 95%;
+      padding: 9px 11px;
       border-radius: 12px;
-      line-height: 1.4;
+      line-height: 1.5;
       word-break: break-word;
     }
     .msg.user {
@@ -224,11 +253,23 @@
     .msg-meta {
       font-size: 10px;
       color: #5eead4;
-      margin-bottom: 4px;
-      font-weight: 600;
+      margin-bottom: 5px;
+      font-weight: 700;
     }
+    .msg-body { font-size: 13px; color: #e2e8f0; }
+    .msg-body strong { color: #ffffff; font-weight: 700; }
+    .msg-body h2, .msg-body .md-h1 { margin: 8px 0 4px; font-size: 15.5px; color: #ffffff; font-weight: 700; }
+    .msg-body h3, .msg-body .md-h2 { margin: 7px 0 4px; font-size: 14px; color: #f8fafc; font-weight: 700; }
+    .msg-body h4, .msg-body .md-h3 { margin: 6px 0 3px; font-size: 13px; color: #5eead4; font-weight: 700; }
     .msg-body p { margin: 0 0 6px; }
     .msg-body p:last-child { margin-bottom: 0; }
+    .msg-body ul, .msg-body ol { margin: 4px 0 6px; padding-left: 18px; }
+    .msg-body blockquote {
+      margin: 5px 0;
+      padding: 5px 8px;
+      border-left: 3px solid #14b8a6;
+      background: rgba(15, 23, 42, 0.55);
+    }
     .msg-body pre {
       margin: 6px 0;
       padding: 7px;
@@ -238,11 +279,57 @@
       overflow-x: auto;
       font-size: 11px;
     }
+    .msg-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: rgba(15, 23, 42, 0.75);
+      padding: 1px 4px;
+      border-radius: 4px;
+      color: #93c5fd;
+    }
+    .msg-body pre code { background: transparent; padding: 0; color: #e2e8f0; }
     .msg-body a { color: #38bdf8; }
+    .md-table-wrap { overflow-x: auto; margin: 6px 0; }
+    .md-table-wrap table { width: 100%; border-collapse: collapse; font-size: 11.5px; background: #0f172a; }
+    .md-table-wrap th, .md-table-wrap td { border: 1px solid #334155; padding: 4px 6px; text-align: left; }
+    .md-table-wrap th { background: #172554; color: #ffffff; }
+    .md-think, .tool-logs-box {
+      margin: 0 0 6px;
+      padding: 4px 7px;
+      border-radius: 7px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      font-size: 11px;
+    }
+    .md-think summary, .tool-logs-box summary { cursor: pointer; color: #7dd3fc; font-weight: 600; }
+    .tool-logs-box pre { margin: 4px 0 0; max-height: 90px; overflow: auto; white-space: pre-wrap; font-size: 10px; }
+    .msg-actions { display: flex; gap: 4px; justify-content: flex-end; margin-top: 6px; flex-wrap: wrap; }
+    .quick-bar {
+      padding: 5px 10px;
+      background: #0f172a;
+      border-top: 1px solid #334155;
+    }
+    .att-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 5px 10px;
+      background: #131e35;
+      border-top: 1px solid #334155;
+    }
+    .att-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #1e293b;
+      border: 1px solid #38bdf8;
+      font-size: 11px;
+    }
     .composer {
       display: flex;
       gap: 6px;
-      padding: 8px 10px;
+      padding: 7px 10px;
       background: #111827;
       border-top: 1px solid #334155;
       align-items: flex-end;
@@ -258,7 +345,7 @@
       border-radius: 9px;
       padding: 7px 9px;
       font-family: inherit;
-      font-size: 12px;
+      font-size: 12.5px;
     }
     .send-btn {
       width: 36px;
@@ -288,11 +375,17 @@
 
   const fabBtn = el("button", { type: "button", className: "fab", text: "💬 ИИ" });
   const providerSelect = el("select", { className: "select", "aria-label": "Провайдер ИИ" });
+  const agentChip = el("button", { type: "button", className: "chip", text: "🤖 MCP" });
   const captureBtn = el("button", { type: "button", className: "btn btn-accent", text: "Захватить" });
   const focusAiBtn = el("button", { type: "button", className: "btn", text: "↗", title: "Открыть вкладку ИИ" });
   const newChatBtn = el("button", { type: "button", className: "btn", text: "↺", title: "Новый чат" });
   const settingsBtn = el("button", { type: "button", className: "btn", text: "⚙", title: "Настройки" });
   const closeBtn = el("button", { type: "button", className: "btn", text: "✕", title: "Свернуть" });
+
+  const aiTabStatusBar = el("div", { className: "ai-tab-status" });
+  const aiTabStatusText = el("span", { text: "Проверка вкладки ИИ…" });
+  const sessionPolicyBtn = el("button", { type: "button", className: "btn", text: "💬 Текущий чат" });
+  aiTabStatusBar.append(aiTabStatusText, sessionPolicyBtn);
 
   const modeButtons = [
     ["auto", "Авто"],
@@ -302,30 +395,42 @@
     ["none", "💬 Без"]
   ].map(([mode, label]) => el("button", { type: "button", className: "chip", "data-mode": mode, text: label }));
 
+  const pageNoticeBar = el("div", { className: "page-notice hidden" });
+  const pageNoticeText = el("span");
+  const refreshCtxBtn = el("button", { type: "button", className: "btn btn-accent", text: "🔄 Обновить" });
+  const dismissNoticeBtn = el("button", { type: "button", className: "btn", text: "✕" });
+  pageNoticeBar.append(pageNoticeText, el("div", { className: "row" }, refreshCtxBtn, dismissNoticeBtn));
+
   const ctxBar = el("div", { className: "ctx-bar hidden" });
   const ctxLabel = el("span", { className: "ctx-label" });
+  const fullSumBtn = el("button", { type: "button", className: "btn btn-accent", text: "📋 Резюме всего" });
+  const attachCtxFileBtn = el("button", { type: "button", className: "btn", text: "📎 .txt" });
   const copyCtxBtn = el("button", { type: "button", className: "btn", text: "📋" });
   const exportCtxBtn = el("button", { type: "button", className: "btn", text: "💾" });
-  ctxBar.append(ctxLabel, copyCtxBtn, exportCtxBtn);
+  ctxBar.append(ctxLabel, fullSumBtn, attachCtxFileBtn, copyCtxBtn, exportCtxBtn);
 
   const settingsBox = el("div", { className: "settings hidden" });
   const customUrlInput = el("input", { className: "input", type: "url", placeholder: "URL для «Другой веб-чат»" });
   const maxCharsInput = el("input", { className: "input", type: "number", min: "4000", max: "120000" });
+  const mcpImportInput = el("input", { className: "input", type: "text", placeholder: "MCP URL / JSON / cURL" });
+  const addMcpBtn = el("button", { type: "button", className: "btn btn-accent", text: "+ Добавить MCP" });
+  const mcpListBox = el("div");
   const bgCheckbox = el("input", { type: "checkbox" });
+  const autoCapCheckbox = el("input", { type: "checkbox" });
   const fabCheckbox = el("input", { type: "checkbox" });
   const saveSettingsBtn = el("button", { type: "button", className: "btn btn-accent", text: "Сохранить" });
   settingsBox.append(
     el("label", { text: "URL для «Другой веб-чат»" }),
     customUrlInput,
-    el("label", { text: "Лимит символов на запрос" }),
+    el("label", { text: "Лимит символов на 1 сообщение" }),
     maxCharsInput,
+    el("label", { text: "Подключить MCP-сервер (HTTP/SSE):" }),
+    el("div", { className: "row" }, mcpImportInput, addMcpBtn),
+    mcpListBox,
     el("label", { className: "row" }, bgCheckbox, el("span", { text: "Отправлять во вкладку ИИ в фоне" })),
+    el("label", { className: "row" }, autoCapCheckbox, el("span", { text: "Авто-захват при смене страницы" })),
     el("label", { className: "row" }, fabCheckbox, el("span", { text: "Показывать кнопку «💬 ИИ»" })),
-    saveSettingsBtn,
-    el("div", {
-      style: "color:#94a3b8;",
-      text: "WebAI Chat v1.0.0 — работает напрямую через ваши открытые вкладки ИИ без локального сервера."
-    })
+    saveSettingsBtn
   );
 
   const statusBar = el("div", { className: "status hidden" });
@@ -338,22 +443,16 @@
   const emptyBox = el(
     "div",
     { className: "empty" },
-    el("div", { text: "Нажмите «Захватить» для чтения видео/страницы или выберите быстрое действие:" }),
-    el(
-      "div",
-      { className: "row", style: "justify-content:center;" },
-      ...[
-        ["📌 Саммари", "Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы."],
-        ["⏱ Таймкоды", "Составь таймкоды и оглавление по основным темам с краткими пояснениями."],
-        ["💡 Просто", "Объясни суть материала простыми словами и приведи 3 практических вывода."]
-      ].map(([label, prompt]) => {
-        const b = el("button", { type: "button", className: "chip", text: label });
-        b.addEventListener("click", () => sendPrompt(prompt));
-        return b;
-      })
-    )
+    el("div", { text: "Нажмите «Захватить» для чтения видео/страницы или выберите быструю команду внизу." })
   );
 
+  const quickBar = el("div", { className: "quick-bar" });
+  const quickRow = el("div", { className: "row" });
+  quickBar.append(quickRow);
+
+  const attBar = el("div", { className: "att-bar hidden" });
+  const filePicker = el("input", { type: "file", multiple: "multiple", className: "hidden" });
+  const attachBtn = el("button", { type: "button", className: "btn", text: "📎", title: "Прикрепить файл" });
   const promptInput = el("textarea", { rows: "1", placeholder: "Спросите о видео или странице…" });
   const sendBtn = el("button", { type: "button", className: "send-btn", text: "➤" });
 
@@ -372,20 +471,34 @@
     el(
       "div",
       { className: "controls" },
-      el("div", { className: "row" }, providerSelect, captureBtn),
+      el("div", { className: "row" }, providerSelect, agentChip, captureBtn),
+      aiTabStatusBar,
       el("div", { className: "row" }, ...modeButtons)
     ),
+    pageNoticeBar,
     ctxBar,
     settingsBox,
     statusBar,
     errorBar,
     messagesBox,
-    el("footer", { className: "composer" }, promptInput, sendBtn)
+    quickBar,
+    attBar,
+    filePicker,
+    el("footer", { className: "composer" }, attachBtn, promptInput, sendBtn)
   );
 
   shadow.append(style, fabBtn, drawer);
 
-  let uiState = { config: null, state: null, providers: [], open: false };
+  let uiState = {
+    config: null,
+    state: null,
+    providers: [],
+    aiTabStatus: null,
+    open: false,
+    pendingAttachments: [],
+    attachContextAsFile: false,
+    speakingId: null
+  };
 
   async function sendBg(msg) {
     try {
@@ -393,6 +506,117 @@
     } catch (_) {
       return null;
     }
+  }
+
+  function stopTts() {
+    try {
+      window.speechSynthesis?.cancel();
+    } catch (_) {}
+    uiState.speakingId = null;
+  }
+
+  function speakMsg(id, mdText) {
+    if (!window.speechSynthesis) return;
+    if (uiState.speakingId === id) {
+      stopTts();
+      render();
+      return;
+    }
+    stopTts();
+    const plain = globalThis.__WebAiMarkdown.stripMarkdownForTts(mdText);
+    if (!plain) return;
+    const u = new SpeechSynthesisUtterance(plain);
+    u.lang = /[а-яё]/i.test(plain) ? "ru-RU" : "en-US";
+    u.rate = Number(uiState.config?.ttsRate) || 1.05;
+    u.onend = () => {
+      uiState.speakingId = null;
+      render();
+    };
+    u.onerror = () => {
+      uiState.speakingId = null;
+      render();
+    };
+    uiState.speakingId = id;
+    render();
+    window.speechSynthesis.speak(u);
+  }
+
+  function renderQuickBar() {
+    const isYt =
+      /youtube\.com\/(watch|shorts\/)|youtu\.be\//i.test(window.location.href) ||
+      uiState.state?.cachedContext?.kind === "youtube_transcript";
+    const items = isYt
+      ? [
+          ["📌 Саммари", "Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы."],
+          ["📋 Резюме всего", null, "full_summary"],
+          ["⏱ Таймкоды", "Составь таймкоды и оглавление по основным темам с краткими пояснениями."],
+          ["💡 Просто", "Объясни суть видео простыми словами и приведи 3 практических вывода."]
+        ]
+      : [
+          ["📌 Кратко", "Сделай краткую структурированную выжимку главных мыслей и фактов страницы."],
+          ["📋 Резюме всего", null, "full_summary"],
+          ["🔍 Критика", "Выдели ключевые факты, спорные места и скрытые допущения."],
+          ["💡 Просто", "Переведи на понятный русский язык и объясни простыми словами."]
+        ];
+
+    const frag = document.createDocumentFragment();
+    for (const [label, prompt, act] of items) {
+      const b = el("button", { type: "button", className: "chip", text: label });
+      b.addEventListener("click", () => {
+        if (act === "full_summary") sendBg({ action: "wchat_run_full_summary" });
+        else sendPrompt(prompt);
+      });
+      frag.appendChild(b);
+    }
+    quickRow.replaceChildren(frag);
+  }
+
+  function renderAttBar() {
+    const hasAny = uiState.pendingAttachments.length > 0 || uiState.attachContextAsFile;
+    attBar.classList.toggle("hidden", !hasAny);
+    if (!hasAny) return;
+    const frag = document.createDocumentFragment();
+    if (uiState.attachContextAsFile) {
+      const rm = el("button", { type: "button", className: "btn", text: "×" });
+      rm.addEventListener("click", () => {
+        uiState.attachContextAsFile = false;
+        render();
+      });
+      frag.appendChild(el("span", { className: "att-chip", text: "📄 Контекст как .txt" }, rm));
+    }
+    uiState.pendingAttachments.forEach((a, idx) => {
+      const rm = el("button", { type: "button", className: "btn", text: "×" });
+      rm.addEventListener("click", () => {
+        uiState.pendingAttachments.splice(idx, 1);
+        render();
+      });
+      frag.appendChild(el("span", { className: "att-chip", text: `📎 ${a.name}` }, rm));
+    });
+    attBar.replaceChildren(frag);
+  }
+
+  function renderMcpList() {
+    const servers = uiState.config?.mcpServers || [];
+    if (!servers.length) {
+      mcpListBox.replaceChildren(el("div", { style: "color:#94a3b8;", text: "Внешних MCP-серверов нет." }));
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const s of servers) {
+      const tBtn = el("button", { type: "button", className: "btn", text: s.enabled ? "Выкл" : "Вкл" });
+      tBtn.addEventListener("click", () => sendBg({ action: "wchat_mcp_toggle_server", serverId: s.id }));
+      const dBtn = el("button", { type: "button", className: "btn", text: "🗑" });
+      dBtn.addEventListener("click", () => sendBg({ action: "wchat_mcp_remove_server", serverId: s.id }));
+      frag.appendChild(
+        el(
+          "div",
+          { className: "row", style: "justify-content:space-between;" },
+          el("span", { text: `${s.enabled ? "🟢" : "⚪"} ${s.name} (${(s.tools || []).length})` }),
+          el("div", { className: "row" }, tBtn, dBtn)
+        )
+      );
+    }
+    mcpListBox.replaceChildren(frag);
   }
 
   function render() {
@@ -413,10 +637,31 @@
       }
     }
     if (cfg?.providerId) providerSelect.value = cfg.providerId;
+    agentChip.classList.toggle("active", !!cfg?.agentEnabled);
+
+    const tabSt = uiState.aiTabStatus;
+    if (!tabSt || tabSt.kind === "api") {
+      aiTabStatusText.textContent = "🔌 Прямой API";
+      sessionPolicyBtn.classList.add("hidden");
+    } else {
+      sessionPolicyBtn.classList.remove("hidden");
+      const isNew = cfg?.sessionPolicy === "always_new_chat";
+      sessionPolicyBtn.textContent = isNew ? "🆕 Новый" : "💬 Текущий";
+      aiTabStatusText.textContent = tabSt.hasOpenTab
+        ? `🟢 Вкладка открыта: ${tabSt.tabTitle}`
+        : "🟡 Вкладка не открыта (откройте/войдите заранее)";
+    }
 
     const mode = cfg?.contextMode || "auto";
     for (const b of modeButtons) {
       b.classList.toggle("active", b.dataset.mode === mode);
+    }
+
+    if (st?.pageChangedNotice?.title) {
+      pageNoticeBar.classList.remove("hidden");
+      pageNoticeText.textContent = `Новая страница: ${st.pageChangedNotice.title}`;
+    } else {
+      pageNoticeBar.classList.add("hidden");
     }
 
     const ctx = st?.cachedContext;
@@ -424,6 +669,7 @@
       ctxBar.classList.remove("hidden");
       const prefix = ctx.kind === "youtube_transcript" ? "🎬" : ctx.kind === "selection" ? "✂️" : "📄";
       ctxLabel.textContent = `${prefix} ${ctx.totalChars.toLocaleString("ru-RU")} симв. • ${ctx.title || ""}`;
+      attachCtxFileBtn.classList.toggle("btn-accent", uiState.attachContextAsFile);
     } else {
       ctxBar.classList.add("hidden");
     }
@@ -446,6 +692,10 @@
     sendBtn.textContent = st?.isRunning ? "■" : "➤";
     sendBtn.classList.toggle("stop", !!st?.isRunning);
 
+    renderQuickBar();
+    renderAttBar();
+    renderMcpList();
+
     const msgs = st?.messages || [];
     if (!msgs.length && !st?.isRunning) {
       messagesBox.replaceChildren(emptyBox);
@@ -457,11 +707,38 @@
       const card = el("div", { className: `msg ${m.role === "user" ? "user" : "assistant"}` });
       if (m.role === "assistant") {
         card.appendChild(el("div", { className: "msg-meta", text: m.providerName || "WebAI" }));
+        if (Array.isArray(m.toolLogs) && m.toolLogs.length > 0) {
+          const det = el("details", { className: "tool-logs-box" }, el("summary", { text: `🔧 Инструменты: ${m.toolLogs.length}` }));
+          for (const tl of m.toolLogs) {
+            det.appendChild(el("pre", { text: `${tl.toolName}(${tl.argumentsJson})\n→ ${tl.resultJson}` }));
+          }
+          card.appendChild(det);
+        }
         const body = el("div", { className: "msg-body" });
         globalThis.__WebAiMarkdown.renderMarkdownInto(body, m.text || "");
         card.appendChild(body);
+
+        const ttsBtn = el("button", {
+          type: "button",
+          className: uiState.speakingId === m.id ? "btn btn-accent" : "btn",
+          text: uiState.speakingId === m.id ? "⏹ Стоп" : "🔊"
+        });
+        ttsBtn.addEventListener("click", () => speakMsg(m.id, m.text || ""));
+        const copyBtn = el("button", { type: "button", className: "btn", text: "📋" });
+        copyBtn.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(m.text || "");
+          copyBtn.textContent = "✓";
+          setTimeout(() => {
+            copyBtn.textContent = "📋";
+          }, 1200);
+        });
+        card.appendChild(el("div", { className: "msg-actions" }, ttsBtn, copyBtn));
       } else {
-        card.textContent = m.text || "";
+        const suffix =
+          Array.isArray(m.attachmentNames) && m.attachmentNames.length
+            ? `\n[${m.attachmentNames.map((n) => `📎 ${n}`).join(", ")}]`
+            : "";
+        card.textContent = (m.text || "") + suffix;
       }
       frag.appendChild(card);
     }
@@ -487,7 +764,29 @@
     const text = (custom ?? promptInput.value).trim();
     if (!text) return;
     if (!custom) promptInput.value = "";
-    await sendBg({ action: "wchat_send_prompt", prompt: text });
+    const attachments = [...uiState.pendingAttachments];
+    const attachContextAsFile = uiState.attachContextAsFile;
+    uiState.pendingAttachments = [];
+    uiState.attachContextAsFile = false;
+    render();
+    await sendBg({
+      action: "wchat_send_prompt",
+      prompt: text,
+      options: { attachments, attachContextAsFile }
+    });
+  }
+
+  function readFileBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => {
+        const d = String(r.result || "");
+        const idx = d.indexOf(",");
+        resolve({ name: file.name, mimeType: file.type || "application/octet-stream", base64: idx >= 0 ? d.slice(idx + 1) : "" });
+      };
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
   }
 
   fabBtn.addEventListener("click", () => {
@@ -505,6 +804,15 @@
     sendBg({ action: "wchat_update_config", patch: { providerId: providerSelect.value } });
   });
 
+  agentChip.addEventListener("click", () => {
+    sendBg({ action: "wchat_update_config", patch: { agentEnabled: !uiState.config?.agentEnabled } });
+  });
+
+  sessionPolicyBtn.addEventListener("click", () => {
+    const next = uiState.config?.sessionPolicy === "always_new_chat" ? "reuse_open" : "always_new_chat";
+    sendBg({ action: "wchat_update_config", patch: { sessionPolicy: next } });
+  });
+
   for (const b of modeButtons) {
     b.addEventListener("click", () => {
       sendBg({ action: "wchat_update_config", patch: { contextMode: b.dataset.mode } });
@@ -516,9 +824,23 @@
     await refresh();
   });
 
+  refreshCtxBtn.addEventListener("click", async () => {
+    await sendBg({ action: "wchat_capture_context" });
+    await refresh();
+  });
+  dismissNoticeBtn.addEventListener("click", () => sendBg({ action: "wchat_dismiss_page_notice" }));
+  fullSumBtn.addEventListener("click", () => sendBg({ action: "wchat_run_full_summary" }));
+  attachCtxFileBtn.addEventListener("click", () => {
+    uiState.attachContextAsFile = !uiState.attachContextAsFile;
+    render();
+  });
+
   focusAiBtn.addEventListener("click", () => sendBg({ action: "wchat_focus_ai_tab" }));
   errorFocusBtn.addEventListener("click", () => sendBg({ action: "wchat_focus_ai_tab" }));
-  newChatBtn.addEventListener("click", () => sendBg({ action: "wchat_new_ai_chat" }));
+  newChatBtn.addEventListener("click", () => {
+    stopTts();
+    sendBg({ action: "wchat_new_ai_chat" });
+  });
 
   copyCtxBtn.addEventListener("click", async () => {
     const t = uiState.state?.cachedContext?.text || "";
@@ -544,11 +866,25 @@
     const cfg = uiState.config;
     if (cfg) {
       customUrlInput.value = cfg.customWebUrl || "";
-      maxCharsInput.value = cfg.maxPromptChars || 28000;
+      maxCharsInput.value = cfg.maxPromptChars || 42000;
       bgCheckbox.checked = cfg.runAiInBackground !== false;
+      autoCapCheckbox.checked = !!cfg.autoCaptureOnNavigate;
       fabCheckbox.checked = cfg.showFloatingFab !== false;
     }
     settingsBox.classList.toggle("hidden");
+  });
+
+  addMcpBtn.addEventListener("click", async () => {
+    const raw = mcpImportInput.value.trim();
+    if (!raw) return;
+    addMcpBtn.textContent = "…";
+    const res = await sendBg({ action: "wchat_mcp_add_or_test", rawInput: raw });
+    addMcpBtn.textContent = "+ Добавить MCP";
+    if (res?.ok) {
+      mcpImportInput.value = "";
+      uiState.config = res.config;
+      render();
+    }
   });
 
   saveSettingsBtn.addEventListener("click", async () => {
@@ -556,12 +892,22 @@
       action: "wchat_update_config",
       patch: {
         customWebUrl: customUrlInput.value.trim(),
-        maxPromptChars: Number(maxCharsInput.value) || 28000,
+        maxPromptChars: Number(maxCharsInput.value) || 42000,
         runAiInBackground: bgCheckbox.checked,
+        autoCaptureOnNavigate: autoCapCheckbox.checked,
         showFloatingFab: fabCheckbox.checked
       }
     });
     settingsBox.classList.add("hidden");
+  });
+
+  attachBtn.addEventListener("click", () => filePicker.click());
+  filePicker.addEventListener("change", async () => {
+    for (const f of Array.from(filePicker.files || [])) {
+      uiState.pendingAttachments.push(await readFileBase64(f));
+    }
+    filePicker.value = "";
+    render();
   });
 
   sendBtn.addEventListener("click", () => sendPrompt());
@@ -576,6 +922,7 @@
     if (msg?.type === "webai_state_updated") {
       uiState.config = msg.config;
       uiState.state = msg.state;
+      if (msg.aiTabStatus) uiState.aiTabStatus = msg.aiTabStatus;
       render();
     } else if (msg?.type === "webai_toggle_overlay") {
       uiState.open = !!msg.open;
@@ -590,6 +937,7 @@
       uiState.config = res.config;
       uiState.state = res.state;
       uiState.providers = res.providers || [];
+      uiState.aiTabStatus = res.aiTabStatus || null;
       render();
     }
   }

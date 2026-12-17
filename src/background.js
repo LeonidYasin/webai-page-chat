@@ -2,11 +2,26 @@ import { PROVIDERS, getProviderById, tabMatchesProvider, normalizeHttpUrl } from
 import { domExtractYouTubeTranscript, domExtractPageContent } from "./extractors.js";
 import {
   domCheckWebAiReady,
+  domAttachFilesToWebAi,
   domInjectAndSubmitPrompt,
   domReadAssistantProgress,
-  domTriggerNewChat
+  domTriggerNewChat,
+  domClickReadAloud
 } from "./webai-driver.js";
-import { buildContextPrompt, splitTextIntoChunks } from "./prompt-builder.js";
+import {
+  buildContextPrompt,
+  buildMapReducePrompts,
+  buildAgentSystemPrompt,
+  parseToolCallsFromText,
+  splitTextIntoChunks
+} from "./prompt-builder.js";
+import {
+  BUILTIN_TOOLS,
+  parseMcpImportInput,
+  discoverMcpTools,
+  callMcpJsonRpc,
+  executeBuiltinTool
+} from "./mcp-client.js";
 
 const STORAGE_CONFIG_KEY = "webai_config_v1";
 const STORAGE_STATE_KEY = "webai_state_v1";
@@ -15,10 +30,15 @@ const DEFAULT_CONFIG = {
   providerId: "deepseek",
   customWebUrl: "https://www.perplexity.ai/",
   contextMode: "auto", // auto | youtube | page | selection | none
+  sessionPolicy: "reuse_open", // reuse_open | always_new_chat
+  autoCaptureOnNavigate: false,
   includeTimestamps: true,
-  maxPromptChars: 28000,
+  maxPromptChars: 42000,
   runAiInBackground: true,
   showFloatingFab: true,
+  ttsRate: 1.05,
+  agentEnabled: false,
+  mcpServers: [], // [{ id, name, url, headers, enabled, tools: [] }]
   systemInstruction: "Отвечай на русском языке, чётко, структурно и опираясь на переданный контекст.",
   apiBaseUrl: "https://api.deepseek.com/v1",
   apiKey: "",
@@ -34,9 +54,10 @@ const DEFAULT_STATE = {
   lastErrorAction: "", // open_ai_tab | ""
   activeAiTabId: null,
   activeAiProviderId: "",
-  cachedContext: null, // { kind, url, title, language, totalChars, segmentCount, text, truncated, capturedAt }
+  cachedContext: null,
   chunkIndex: 0,
-  overlayOpen: false
+  overlayOpen: false,
+  pageChangedNotice: null // { url, title } when user navigated away from cachedContext.url
 };
 
 let activeAbortController = null;
@@ -68,10 +89,27 @@ async function saveChatState(patch) {
   return next;
 }
 
+async function getProviderTabStatus(provider) {
+  if (!provider || provider.kind === "api") {
+    return { kind: "api", hasOpenTab: false, tabId: null, tabTitle: "", tabUrl: "" };
+  }
+  const allTabs = await chrome.tabs.query({});
+  const match = allTabs.find((t) => t.id && tabMatchesProvider(t.url || "", provider));
+  return {
+    kind: "web",
+    hasOpenTab: !!match,
+    tabId: match?.id || null,
+    tabTitle: match?.title || provider.name,
+    tabUrl: match?.url || ""
+  };
+}
+
 async function broadcastState(preloadedState = null) {
   const config = await getConfig();
   const state = preloadedState || (await getChatState());
-  const payload = { type: "webai_state_updated", config, state };
+  const provider = getProviderById(config.providerId, config.customWebUrl);
+  const aiTabStatus = await getProviderTabStatus(provider);
+  const payload = { type: "webai_state_updated", config, state, aiTabStatus };
 
   chrome.runtime.sendMessage(payload, () => {
     void chrome.runtime.lastError;
@@ -138,9 +176,7 @@ async function waitForTabComplete(tabId, timeoutMs = 14000) {
       resolve(ok);
     };
     const onUpdated = (updatedId, info) => {
-      if (updatedId === tabId && info.status === "complete") {
-        finish(true);
-      }
+      if (updatedId === tabId && info.status === "complete") finish(true);
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
@@ -169,7 +205,7 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
   }
 
   if (mode === "none") {
-    await saveChatState({ cachedContext: null, chunkIndex: 0 });
+    await saveChatState({ cachedContext: null, chunkIndex: 0, pageChangedNotice: null });
     return null;
   }
 
@@ -214,7 +250,7 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
       text: yt.text,
       capturedAt: Date.now()
     };
-    await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "" });
+    await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
     return ctx;
   }
 
@@ -236,7 +272,7 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
     text: pg.text,
     capturedAt: Date.now()
   };
-  await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "" });
+  await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
   return ctx;
 }
 
@@ -247,7 +283,7 @@ async function findOrCreateWebAiTab(provider, runInBackground = true) {
     if (!runInBackground) {
       await chrome.tabs.update(existing.id, { active: true });
     }
-    return existing;
+    return { tab: existing, wasCreated: false };
   }
 
   if (!provider.homeUrl) {
@@ -260,7 +296,7 @@ async function findOrCreateWebAiTab(provider, runInBackground = true) {
   });
   await waitForTabComplete(created.id, 15000);
   await sleep(1200);
-  return created;
+  return { tab: created, wasCreated: true };
 }
 
 async function waitUntilWebAiReady(tabId, provider, timeoutMs = 15000) {
@@ -269,9 +305,7 @@ async function waitUntilWebAiReady(tabId, provider, timeoutMs = 15000) {
   while (Date.now() < deadline && !cancelWebPolling) {
     lastStatus = await runInTab(tabId, domCheckWebAiReady, [provider], "ISOLATED").catch(() => null);
     if (lastStatus?.ready) return lastStatus;
-    if (lastStatus?.reason === "login" || lastStatus?.reason === "challenge") {
-      return lastStatus;
-    }
+    if (lastStatus?.reason === "login" || lastStatus?.reason === "challenge") return lastStatus;
     await sleep(600);
   }
   return (
@@ -283,18 +317,27 @@ async function waitUntilWebAiReady(tabId, provider, timeoutMs = 15000) {
   );
 }
 
-async function runWebAiPrompt(provider, fullPrompt, config) {
+async function ensureNewChatIfNeeded(aiTab, provider, forceNewChat = false) {
+  if (!forceNewChat) return;
+  const clicked = await runInTab(aiTab.id, domTriggerNewChat, [provider], "ISOLATED").catch(() => ({ ok: false }));
+  if (!clicked?.ok && provider.newChatUrl) {
+    await chrome.tabs.update(aiTab.id, { url: provider.newChatUrl });
+    await waitForTabComplete(aiTab.id, 12000);
+  }
+  await sleep(900);
+}
+
+async function runWebAiPrompt(provider, fullPrompt, config, attachments = [], startNewChat = false) {
   cancelWebPolling = false;
   await saveChatState({
     activeAiProviderId: provider.id,
     statusText: `Подключаюсь к ${provider.name}…`
   });
 
-  const aiTab = await findOrCreateWebAiTab(provider, config.runAiInBackground);
+  const { tab: aiTab, wasCreated } = await findOrCreateWebAiTab(provider, config.runAiInBackground);
   await saveChatState({ activeAiTabId: aiTab.id });
 
   let ready = await waitUntilWebAiReady(aiTab.id, provider, 12000);
-  // If tab stayed unhydrated in background on mobile/desktop, focus briefly and retry once
   if (!ready.ready && ready.reason === "loading" && config.runAiInBackground) {
     await chrome.tabs.update(aiTab.id, { active: true });
     ready = await waitUntilWebAiReady(aiTab.id, provider, 8000);
@@ -307,6 +350,20 @@ async function runWebAiPrompt(provider, fullPrompt, config) {
     throw err;
   }
 
+  if (startNewChat && !wasCreated) {
+    await saveChatState({ statusText: `Открываю новый чат в ${provider.name}…` });
+    await ensureNewChatIfNeeded(aiTab, provider, true);
+    await waitUntilWebAiReady(aiTab.id, provider, 8000);
+  }
+
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    await saveChatState({ statusText: `Загружаю вложения (${attachments.length}) в ${provider.name}…` });
+    const attRes = await runInTab(aiTab.id, domAttachFilesToWebAi, [provider, attachments], "ISOLATED");
+    if (!attRes?.ok) {
+      throw new Error(attRes?.error || `Не удалось прикрепить файлы в ${provider.name}.`);
+    }
+  }
+
   await saveChatState({ statusText: `Отправляю промпт в ${provider.name}…` });
   const injected = await runInTab(aiTab.id, domInjectAndSubmitPrompt, [provider, fullPrompt], "MAIN");
   if (!injected?.ok) {
@@ -316,7 +373,7 @@ async function runWebAiPrompt(provider, fullPrompt, config) {
   await saveChatState({ statusText: `${provider.name} генерирует ответ…`, streamingText: "" });
 
   const startedAt = Date.now();
-  const maxWaitMs = 180000;
+  const maxWaitMs = 240000;
   let lastText = "";
   let stableTicks = 0;
 
@@ -337,7 +394,7 @@ async function runWebAiPrompt(provider, fullPrompt, config) {
         stableTicks = 0;
         await saveChatState({
           streamingText: lastText,
-          statusText: prog.isStreaming ? `${provider.name} печатает…` : `${provider.name}: проверка завершения…`
+          statusText: prog.isStreaming ? `${provider.name} печатает…` : `${provider.name}: финализация…`
         });
       } else {
         stableTicks += 1;
@@ -363,9 +420,7 @@ async function runDirectApiPrompt(fullPrompt, config, historyMessages) {
 
   activeAbortController = new AbortController();
   const headers = { "Content-Type": "application/json" };
-  if (config.apiKey) {
-    headers.Authorization = `Bearer ${config.apiKey}`;
-  }
+  if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
 
   const recentTurns = (historyMessages || [])
     .slice(-8)
@@ -422,6 +477,72 @@ async function runDirectApiPrompt(fullPrompt, config, historyMessages) {
   return fullText || "(Пустой ответ API)";
 }
 
+function collectActiveTools(config) {
+  if (!config.agentEnabled) return [];
+  const external = [];
+  for (const srv of config.mcpServers || []) {
+    if (!srv.enabled || !Array.isArray(srv.tools)) continue;
+    for (const t of srv.tools) {
+      external.push({ ...t, server: srv });
+    }
+  }
+  return [...BUILTIN_TOOLS, ...external];
+}
+
+async function runSingleToolCall(call, tools, { config, cachedContext }) {
+  const builtinMatch = BUILTIN_TOOLS.find((t) => t.name === call.name);
+  if (builtinMatch) {
+    return await executeBuiltinTool(call.name, call.arguments, {
+      cachedContext,
+      maxPromptChars: config.maxPromptChars
+    });
+  }
+  const mcpTool = tools.find((t) => t.name === call.name && t.server);
+  if (!mcpTool) {
+    return { ok: false, error: `Инструмент "${call.name}" не найден среди подключённых.` };
+  }
+  try {
+    return await callMcpJsonRpc(mcpTool.server, "tools/call", {
+      name: call.name,
+      arguments: call.arguments || {}
+    });
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function buildContextFileAttachment(context) {
+  if (!context || !context.text) return null;
+  const header = [
+    context.title ? `# ${context.title}` : "# Контекст страницы",
+    context.url ? `URL: ${context.url}` : "",
+    context.language ? `Язык: ${context.language}` : "",
+    "",
+    context.text
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+
+  // Encode UTF-8 string cleanly to base64 in Service Worker
+  const bytes = new TextEncoder().encode(header);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  const slug = String(context.title || "transcript")
+    .toLowerCase()
+    .replace(/[^a-zа-яё0-9]+/gi, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 42) || "context";
+
+  return {
+    name: `${slug}.txt`,
+    mimeType: "text/plain",
+    base64: btoa(bin)
+  };
+}
+
 async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
   const cleanPrompt = String(userPrompt || "").trim();
   if (!cleanPrompt) return;
@@ -431,10 +552,13 @@ async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
   if (prevState.isRunning) return;
 
   const provider = getProviderById(config.providerId, config.customWebUrl);
+  const attachments = Array.isArray(options.attachments) ? [...options.attachments] : [];
+
   const userMsg = {
     id: `u_${Date.now()}`,
     role: "user",
     text: cleanPrompt,
+    attachmentNames: attachments.map((a) => a.name),
     providerId: provider.id,
     providerName: provider.name,
     timestamp: Date.now()
@@ -456,25 +580,81 @@ async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
       context = await captureContextFromTab(senderTabId, mode, true);
     }
 
+    const attachCtxFile = !!options.attachContextAsFile && provider.kind === "web" && !!context?.text;
+    if (attachCtxFile) {
+      const ctxFile = buildContextFileAttachment(context);
+      if (ctxFile) {
+        attachments.push(ctxFile);
+        if (!userMsg.attachmentNames.includes(ctxFile.name)) {
+          userMsg.attachmentNames.push(ctxFile.name);
+        }
+      }
+    }
+
+    const activeTools = collectActiveTools(config);
+    const sysInstruction = config.agentEnabled
+      ? buildAgentSystemPrompt(activeTools, config.systemInstruction)
+      : provider.kind === "web"
+        ? config.systemInstruction
+        : "";
+
     const built = buildContextPrompt({
       userPrompt: cleanPrompt,
       context,
       contextMode: mode,
       chunkIndex: options.chunkIndex ?? prevState.chunkIndex ?? 0,
-      maxPromptChars: config.maxPromptChars || provider.recommendedMaxChars || 28000,
-      systemInstruction: provider.kind === "web" ? config.systemInstruction : ""
+      maxPromptChars: config.maxPromptChars || provider.recommendedMaxChars || 42000,
+      systemInstruction: sysInstruction,
+      attachedContextAsFile: attachCtxFile
     });
 
-    const answerText =
+    const startNewChat = config.sessionPolicy === "always_new_chat" && prevState.messages.length === 0;
+    let answerText =
       provider.kind === "api"
         ? await runDirectApiPrompt(built.prompt, config, prevState.messages)
-        : await runWebAiPrompt(provider, built.prompt, config);
+        : await runWebAiPrompt(provider, built.prompt, config, attachments, startNewChat);
+
+    // ── Agent / MCP Execution Loop ──
+    const toolLogs = [];
+    const maxRounds = 6;
+    for (let round = 0; round < maxRounds && config.agentEnabled && !cancelWebPolling; round++) {
+      const calls = parseToolCallsFromText(answerText);
+      if (calls.length === 0) break;
+
+      const resultsBatch = [];
+      for (const call of calls) {
+        await saveChatState({ statusText: `🔧 Выполняю ${call.name}…` });
+        const result = await runSingleToolCall(call, activeTools, { config, cachedContext: context });
+        toolLogs.push({
+          toolName: call.name,
+          argumentsJson: JSON.stringify(call.arguments || {}),
+          resultJson: JSON.stringify(result).slice(0, 6000)
+        });
+        resultsBatch.push({ tool: call.name, result });
+      }
+
+      const followUp = [
+        "Результаты выполнения инструментов:",
+        "```json",
+        JSON.stringify(resultsBatch, null, 2).slice(0, 24000),
+        "```",
+        "Продолжай: при необходимости вызови следующий инструмент через <tool_call>...</tool_call> или дай итоговый ответ пользователю."
+      ].join("\n");
+
+      await saveChatState({ statusText: `Отправляю результаты инструментов в ${provider.name}…`, streamingText: "" });
+      const latestForHistory = await getChatState();
+      answerText =
+        provider.kind === "api"
+          ? await runDirectApiPrompt(followUp, config, latestForHistory.messages)
+          : await runWebAiPrompt(provider, followUp, config, [], false);
+    }
 
     const latest = await getChatState();
     const assistantMsg = {
       id: `a_${Date.now()}`,
       role: "assistant",
       text: answerText,
+      toolLogs,
       providerId: provider.id,
       providerName: provider.name,
       timestamp: Date.now()
@@ -493,6 +673,116 @@ async function handleSendPrompt(userPrompt, senderTabId = null, options = {}) {
       streamingText: "",
       statusText: "",
       lastError: isAbort ? "" : err?.message || String(err),
+      lastErrorAction: err?.code === "open_ai_tab" ? "open_ai_tab" : ""
+    });
+  } finally {
+    activeAbortController = null;
+    cancelWebPolling = false;
+  }
+}
+
+async function handleRunFullSummary(senderTabId = null, customPrompt = "") {
+  const config = await getConfig();
+  const prevState = await getChatState();
+  if (prevState.isRunning) return;
+
+  const provider = getProviderById(config.providerId, config.customWebUrl);
+  const taskPrompt =
+    String(customPrompt || "").trim() ||
+    "Сделай подробное структурированное резюме всего материала: главная мысль, ключевые тезисы по разделам, важные факты/цифры и таймкоды (если есть).";
+
+  const userMsg = {
+    id: `u_${Date.now()}`,
+    role: "user",
+    text: `📋 Полное резюме всего материала: ${taskPrompt}`,
+    providerId: provider.id,
+    providerName: provider.name,
+    timestamp: Date.now()
+  };
+
+  await saveChatState({
+    messages: [...prevState.messages, userMsg],
+    isRunning: true,
+    streamingText: "",
+    lastError: "",
+    lastErrorAction: "",
+    statusText: "Подготовка полного резюме…"
+  });
+
+  try {
+    let context = prevState.cachedContext;
+    if (!context || !context.text) {
+      context = await captureContextFromTab(senderTabId, config.contextMode, true);
+    }
+
+    const { mapPrompts, reducePrompt } = buildMapReducePrompts({
+      context,
+      userPrompt: taskPrompt,
+      maxPromptChars: config.maxPromptChars || provider.recommendedMaxChars || 42000,
+      systemInstruction: provider.kind === "web" ? config.systemInstruction : ""
+    });
+
+    if (mapPrompts.length === 0) {
+      throw new Error("Нет текста для составления резюме.");
+    }
+
+    const startNewChat = config.sessionPolicy === "always_new_chat" && prevState.messages.length === 0;
+    const partSummaries = [];
+
+    for (let i = 0; i < mapPrompts.length && !cancelWebPolling; i++) {
+      await saveChatState({
+        statusText:
+          mapPrompts.length > 1
+            ? `Анализирую часть ${i + 1} из ${mapPrompts.length} (${provider.name})…`
+            : `Генерирую резюме (${provider.name})…`,
+        streamingText: ""
+      });
+      const stepRes =
+        provider.kind === "api"
+          ? await runDirectApiPrompt(mapPrompts[i], config, partSummaries.map((s) => ({ role: "assistant", text: s })))
+          : await runWebAiPrompt(provider, mapPrompts[i], config, [], i === 0 && startNewChat);
+      partSummaries.push(stepRes);
+    }
+
+    let finalAnswer = partSummaries[partSummaries.length - 1] || "";
+    if (reducePrompt && !cancelWebPolling) {
+      await saveChatState({
+        statusText: `Объединяю ${mapPrompts.length} частей в единое резюме…`,
+        streamingText: ""
+      });
+      finalAnswer =
+        provider.kind === "api"
+          ? await runDirectApiPrompt(
+              `${partSummaries.map((p, idx) => `Часть ${idx + 1}:\n${p}`).join("\n\n")}\n\n${reducePrompt}`,
+              config,
+              []
+            )
+          : await runWebAiPrompt(provider, reducePrompt, config, [], false);
+    }
+
+    const latest = await getChatState();
+    await saveChatState({
+      messages: [
+        ...latest.messages,
+        {
+          id: `a_${Date.now()}`,
+          role: "assistant",
+          text: finalAnswer,
+          providerId: provider.id,
+          providerName: provider.name,
+          timestamp: Date.now()
+        }
+      ],
+      isRunning: false,
+      streamingText: "",
+      statusText: ""
+    });
+  } catch (err) {
+    await saveChatState({
+      isRunning: false,
+      streamingText: "",
+      statusText: "",
+      lastError: err?.message || String(err),
       lastErrorAction: err?.code === "open_ai_tab" ? "open_ai_tab" : ""
     });
   } finally {
@@ -537,7 +827,7 @@ async function exportContextMarkdown() {
   return { downloadId, filename: `webai-chat/${safeSlug}.md`, chars: ctx.text.length };
 }
 
-// ── Extension Action (Side Panel on Desktop Chrome, Floating Overlay fallback on Mobile) ──
+// ── Extension Action ──
 chrome.action.onClicked.addListener(async (tab) => {
   if (chrome.sidePanel?.open && tab?.windowId) {
     try {
@@ -550,7 +840,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
-// ── Context Menus (with immediate user feedback) ──
+// ── Context Menus ──
 chrome.runtime.onInstalled.addListener(() => {
   try {
     chrome.contextMenus.removeAll(() => {
@@ -601,6 +891,41 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+// ── Tab navigation detector for prompt hints & context refresh banner ──
+async function checkPageChangeForTab(tab) {
+  if (!tab?.url || !/^https?:\/\//i.test(tab.url) || isWebAiUrl(tab.url)) return;
+  const state = await getChatState();
+  const config = await getConfig();
+  if (state.cachedContext?.url && state.cachedContext.url !== tab.url) {
+    if (config.autoCaptureOnNavigate && !state.isRunning) {
+      captureContextFromTab(tab.id, null, false).catch(() => {});
+      return;
+    }
+    await saveChatState({
+      pageChangedNotice: {
+        url: tab.url,
+        title: tab.title || tab.url,
+        isYouTube: isYouTubeVideoUrl(tab.url)
+      }
+    });
+  } else if (state.pageChangedNotice && state.cachedContext?.url === tab.url) {
+    await saveChatState({ pageChangedNotice: null });
+  }
+}
+
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    await checkPageChangeForTab(tab);
+  } catch (_) {}
+});
+
+chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
+  if (info.status === "complete" && tab?.active) {
+    await checkPageChangeForTab(tab);
+  }
+});
+
 // ── Message Router ──
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
@@ -611,14 +936,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const config = await getConfig();
           const state = await getChatState();
           const tab = await resolveContentTab(senderTabId);
+          const provider = getProviderById(config.providerId, config.customWebUrl);
+          const aiTabStatus = await getProviderTabStatus(provider);
           const ctx = state.cachedContext;
           const chunks = ctx?.text
-            ? splitTextIntoChunks(ctx.text, Math.max(3000, Number(config.maxPromptChars || 28000) - 900))
+            ? splitTextIntoChunks(ctx.text, Math.max(3000, Number(config.maxPromptChars || 42000) - 900))
             : [];
           sendResponse({
             ok: true,
             config,
             state,
+            aiTabStatus,
             providers: PROVIDERS.map((p) => ({
               id: p.id,
               name: p.name,
@@ -627,7 +955,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               recommendedMaxChars: p.recommendedMaxChars
             })),
             activeTab: tab ? { id: tab.id, url: tab.url, title: tab.title, isYouTube: isYouTubeVideoUrl(tab.url) } : null,
-            totalChunks: chunks.length
+            totalChunks: chunks.length,
+            builtinToolsCount: BUILTIN_TOOLS.length
           });
           break;
         }
@@ -641,6 +970,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true, state: updated });
           break;
         }
+        case "wchat_dismiss_page_notice": {
+          await saveChatState({ pageChangedNotice: null });
+          sendResponse({ ok: true });
+          break;
+        }
         case "wchat_capture_context": {
           const ctx = await captureContextFromTab(senderTabId, msg.mode || null, true);
           sendResponse({ ok: true, context: ctx });
@@ -648,6 +982,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case "wchat_send_prompt": {
           handleSendPrompt(msg.prompt, senderTabId, msg.options || {});
+          sendResponse({ ok: true });
+          break;
+        }
+        case "wchat_run_full_summary": {
+          handleRunFullSummary(senderTabId, msg.prompt || "");
           sendResponse({ ok: true });
           break;
         }
@@ -674,23 +1013,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case "wchat_focus_ai_tab": {
           const config = await getConfig();
-          const state = await getChatState();
           const provider = getProviderById(config.providerId, config.customWebUrl);
           if (provider.kind === "api") {
             sendResponse({ ok: false, error: "Выбран режим прямого API — веб-вкладка не требуется." });
             break;
           }
-          if (state.activeAiTabId) {
-            try {
-              const t = await chrome.tabs.get(state.activeAiTabId);
-              if (t && tabMatchesProvider(t.url || "", provider)) {
-                await chrome.tabs.update(t.id, { active: true });
-                sendResponse({ ok: true, tabId: t.id });
-                break;
-              }
-            } catch (_) {}
-          }
-          const aiTab = await findOrCreateWebAiTab(provider, false);
+          const { tab: aiTab } = await findOrCreateWebAiTab(provider, false);
           await saveChatState({ activeAiTabId: aiTab.id, activeAiProviderId: provider.id });
           sendResponse({ ok: true, tabId: aiTab.id });
           break;
@@ -699,12 +1027,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const config = await getConfig();
           const provider = getProviderById(config.providerId, config.customWebUrl);
           if (provider.kind === "web") {
-            const aiTab = await findOrCreateWebAiTab(provider, config.runAiInBackground);
-            const clicked = await runInTab(aiTab.id, domTriggerNewChat, [provider], "ISOLATED").catch(() => ({ ok: false }));
-            if (!clicked?.ok && provider.newChatUrl) {
-              await chrome.tabs.update(aiTab.id, { url: provider.newChatUrl });
-              await waitForTabComplete(aiTab.id, 12000);
-            }
+            const { tab: aiTab } = await findOrCreateWebAiTab(provider, config.runAiInBackground);
+            await ensureNewChatIfNeeded(aiTab, provider, true);
           }
           const cleared = await saveChatState({
             messages: [],
@@ -713,6 +1037,55 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             lastErrorAction: ""
           });
           sendResponse({ ok: true, state: cleared });
+          break;
+        }
+        case "wchat_native_tts": {
+          const config = await getConfig();
+          const provider = getProviderById(config.providerId, config.customWebUrl);
+          const status = await getProviderTabStatus(provider);
+          if (!status.hasOpenTab || !status.tabId) {
+            sendResponse({ ok: false, error: "Вкладка провайдера не открыта." });
+            break;
+          }
+          const res = await runInTab(status.tabId, domClickReadAloud, [provider], "ISOLATED");
+          sendResponse(res || { ok: false });
+          break;
+        }
+        case "wchat_mcp_add_or_test": {
+          const parsed = parseMcpImportInput(msg.rawInput);
+          if (!parsed) {
+            sendResponse({ ok: false, error: "Не удалось распознать URL, JSON или cURL для MCP-сервера." });
+            break;
+          }
+          const tools = await discoverMcpTools(parsed);
+          const cfg = await getConfig();
+          const id = `mcp_${Date.now()}`;
+          const newServer = {
+            id,
+            name: msg.customName?.trim() || parsed.name,
+            url: parsed.url,
+            headers: parsed.headers || {},
+            enabled: true,
+            tools
+          };
+          const updated = await saveConfig({ mcpServers: [...(cfg.mcpServers || []), newServer] });
+          sendResponse({ ok: true, server: newServer, config: updated });
+          break;
+        }
+        case "wchat_mcp_toggle_server": {
+          const cfg = await getConfig();
+          const nextServers = (cfg.mcpServers || []).map((s) =>
+            s.id === msg.serverId ? { ...s, enabled: !s.enabled } : s
+          );
+          const updated = await saveConfig({ mcpServers: nextServers });
+          sendResponse({ ok: true, config: updated });
+          break;
+        }
+        case "wchat_mcp_remove_server": {
+          const cfg = await getConfig();
+          const nextServers = (cfg.mcpServers || []).filter((s) => s.id !== msg.serverId);
+          const updated = await saveConfig({ mcpServers: nextServers });
+          sendResponse({ ok: true, config: updated });
           break;
         }
         case "wchat_toggle_overlay": {

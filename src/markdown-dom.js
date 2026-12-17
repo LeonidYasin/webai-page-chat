@@ -1,7 +1,7 @@
 /**
  * Safe DOM-only Markdown renderer (zero innerHTML / zero XSS).
- * Attached to globalThis.__WebAiMarkdown so both classic content scripts
- * and ES modules / sidepanel scripts can use the exact same implementation.
+ * Supports headings (h2-h4), bold, italic, inline code, links, fenced code,
+ * lists, blockquotes, horizontal rules, GFM tables, and <think> reasoning blocks.
  */
 (function (root) {
   "use strict";
@@ -20,7 +20,7 @@
 
   function appendInlineMarkdown(parent, text) {
     const str = String(text || "");
-    const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*[^*]+\*)/g;
+    const tokenRe = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*[^*]+\*)/g;
     let lastIdx = 0;
     let match;
 
@@ -29,7 +29,7 @@
         parent.appendChild(document.createTextNode(str.slice(lastIdx, match.index)));
       }
       const token = match[0];
-      if (token.startsWith("**") && token.endsWith("**")) {
+      if ((token.startsWith("**") && token.endsWith("**")) || (token.startsWith("__") && token.endsWith("__"))) {
         const strong = document.createElement("strong");
         strong.textContent = token.slice(2, -2);
         parent.appendChild(strong);
@@ -66,12 +66,21 @@
     }
   }
 
-  function renderMarkdownInto(container, markdownText) {
-    if (!container) return;
-    const text = String(markdownText || "").replace(/\r\n/g, "\n");
-    const fragment = document.createDocumentFragment();
+  function parseTableRow(line) {
+    return line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  }
 
-    const lines = text.split("\n");
+  function isTableSeparator(line) {
+    return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+  }
+
+  function renderMarkdownBlocks(fragment, rawBlockText) {
+    const lines = String(rawBlockText || "").split("\n");
     let i = 0;
 
     while (i < lines.length) {
@@ -100,11 +109,59 @@
         continue;
       }
 
-      // Heading # .. ###
+      // Horizontal rule
+      if (/^\s*([-*_]){3,}\s*$/.test(line)) {
+        fragment.appendChild(document.createElement("hr"));
+        i += 1;
+        continue;
+      }
+
+      // GFM Table
+      if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+        const headers = parseTableRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+          rows.push(parseTableRow(lines[i]));
+          i += 1;
+        }
+        const wrap = document.createElement("div");
+        wrap.className = "md-table-wrap";
+        const table = document.createElement("table");
+        const thead = document.createElement("thead");
+        const headTr = document.createElement("tr");
+        for (const hCell of headers) {
+          const th = document.createElement("th");
+          appendInlineMarkdown(th, hCell);
+          headTr.appendChild(th);
+        }
+        thead.appendChild(headTr);
+        table.appendChild(thead);
+
+        if (rows.length > 0) {
+          const tbody = document.createElement("tbody");
+          for (const rCells of rows) {
+            const tr = document.createElement("tr");
+            for (let c = 0; c < headers.length; c++) {
+              const td = document.createElement("td");
+              appendInlineMarkdown(td, rCells[c] || "");
+              tr.appendChild(td);
+            }
+            tbody.appendChild(tr);
+          }
+          table.appendChild(tbody);
+        }
+        wrap.appendChild(table);
+        fragment.appendChild(wrap);
+        continue;
+      }
+
+      // Heading # .. ####
       const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
       if (headingMatch) {
         const level = Math.min(4, Math.max(2, headingMatch[1].length + 1));
         const h = document.createElement(`h${level}`);
+        h.className = `md-h${headingMatch[1].length}`;
         appendInlineMarkdown(h, headingMatch[2].trim());
         fragment.appendChild(h);
         i += 1;
@@ -145,27 +202,27 @@
           quoteLines.push(lines[i].trimStart().slice(2));
           i += 1;
         }
-        appendInlineMarkdown(bq, quoteLines.join(" "));
+        appendInlineMarkdown(bq, quoteLines.join("\n"));
         fragment.appendChild(bq);
         continue;
       }
 
-      // Blank line
       if (!line.trim()) {
         i += 1;
         continue;
       }
 
-      // Paragraph (accumulate consecutive non-empty plain lines)
       const paraLines = [];
       while (
         i < lines.length &&
         lines[i].trim() &&
         !lines[i].trimStart().startsWith("```") &&
+        !/^\s*([-*_]){3,}\s*$/.test(lines[i]) &&
         !/^(#{1,4})\s+/.test(lines[i]) &&
         !/^\s*[-*•]\s+/.test(lines[i]) &&
         !/^\s*\d+[.)]\s+/.test(lines[i]) &&
-        !lines[i].trimStart().startsWith("> ")
+        !lines[i].trimStart().startsWith("> ") &&
+        !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
       ) {
         paraLines.push(lines[i]);
         i += 1;
@@ -174,12 +231,66 @@
       appendInlineMarkdown(p, paraLines.join("\n"));
       fragment.appendChild(p);
     }
+  }
+
+  function renderMarkdownInto(container, markdownText) {
+    if (!container) return;
+    const text = String(markdownText || "").replace(/\r\n/g, "\n");
+    const fragment = document.createDocumentFragment();
+
+    // Separate <think>...</think> blocks cleanly
+    const thinkRe = /<think>([\s\S]*?)<\/think>/gi;
+    let last = 0;
+    let match;
+    while ((match = thinkRe.exec(text)) !== null) {
+      if (match.index > last) {
+        renderMarkdownBlocks(fragment, text.slice(last, match.index));
+      }
+      const thinkBody = match[1].trim();
+      if (thinkBody) {
+        const details = document.createElement("details");
+        details.className = "md-think";
+        const summary = document.createElement("summary");
+        summary.textContent = "💭 Рассуждения модели";
+        const body = document.createElement("div");
+        body.className = "md-think-body";
+        renderMarkdownBlocks(body, thinkBody);
+        details.appendChild(summary);
+        details.appendChild(body);
+        fragment.appendChild(details);
+      }
+      last = thinkRe.lastIndex;
+    }
+
+    if (last < text.length) {
+      renderMarkdownBlocks(fragment, text.slice(last));
+    }
 
     container.replaceChildren(fragment);
   }
 
+  function stripMarkdownForTts(markdownText) {
+    return String(markdownText || "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, " ")
+      .replace(/```[\s\S]*?```/g, " блок кода опущен. ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/^\s*[-*•>]\s+/gm, "")
+      .replace(/^\s*\|?[-:| ]+\|?\s*$/gm, "")
+      .replace(/\|/g, ", ")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/\n{2,}/g, ". ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   root.__WebAiMarkdown = {
     sanitizeUrl,
-    renderMarkdownInto
+    renderMarkdownInto,
+    stripMarkdownForTts
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

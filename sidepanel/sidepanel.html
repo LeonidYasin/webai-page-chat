@@ -20,7 +20,7 @@
         <button id="focusAiBtn" class="icon-btn" type="button" aria-label="Открыть вкладку выбранного ИИ" title="Открыть вкладку ИИ">↗</button>
         <button id="toggleOverlayBtn" class="icon-btn" type="button" aria-label="Открыть или скрыть плавающую панель поверх страницы" title="Плавающая панель поверх страницы">◱</button>
         <button id="newChatBtn" class="icon-btn" type="button" aria-label="Начать новый чат" title="Новый чат">↺</button>
-        <button id="settingsBtn" class="icon-btn" type="button" aria-label="Настройки и справка" title="Настройки и справка">⚙</button>
+        <button id="settingsBtn" class="icon-btn" type="button" aria-label="Настройки, MCP и справка" title="Настройки, MCP и справка">⚙</button>
       </div>
     </header>
 
@@ -28,7 +28,13 @@
       <div class="provider-row">
         <label class="sr-only" for="providerSelect">ИИ-провайдер</label>
         <select id="providerSelect" class="select-provider"></select>
+        <button id="agentToggleChip" class="chip" type="button" title="Включить встроенные инструменты и MCP-серверы">🤖 MCP</button>
         <button id="captureBtn" class="btn-capture" type="button">Захватить</button>
+      </div>
+
+      <div id="aiTabStatusBar" class="ai-tab-status">
+        <span id="aiTabStatusText">Проверка вкладки ИИ…</span>
+        <button id="sessionPolicyBtn" class="mini-btn" type="button" title="Переключить политику чата"></button>
       </div>
 
       <div class="mode-chips" role="group" aria-label="Режим контекста">
@@ -40,6 +46,14 @@
       </div>
     </section>
 
+    <div id="pageChangeBanner" class="page-change-banner hidden" role="status">
+      <span id="pageChangeText">Открыта новая страница</span>
+      <div class="page-change-actions">
+        <button id="refreshContextBtn" class="mini-btn btn-accent-mini" type="button">🔄 Обновить</button>
+        <button id="dismissPageNoticeBtn" class="mini-btn" type="button" aria-label="Скрыть уведомление">✕</button>
+      </div>
+    </div>
+
     <section id="contextCard" class="context-card hidden" aria-label="Извлечённый контекст">
       <div class="context-head">
         <div class="context-meta">
@@ -47,19 +61,21 @@
           <span id="contextStats"></span>
         </div>
         <div class="context-tools">
+          <button id="attachCtxFileBtn" class="mini-btn" type="button" title="Прикрепить полный контекст как файл .txt">📎 .txt</button>
           <button id="copyCtxBtn" class="mini-btn" type="button" aria-label="Копировать контекст">📋</button>
           <button id="exportMdBtn" class="mini-btn" type="button" aria-label="Сохранить контекст в Markdown">💾</button>
           <button id="previewCtxBtn" class="mini-btn" type="button" aria-expanded="false" aria-controls="contextPreviewBox">👁</button>
         </div>
       </div>
       <div id="chunkBar" class="chunk-bar hidden">
-        <span>Большой текст разбит на части:</span>
+        <span>Длинный текст:</span>
+        <button id="fullSummaryBtn" class="mini-btn btn-accent-mini" type="button">📋 Резюме всего (авто)</button>
         <div id="chunkButtons" class="chunk-buttons"></div>
       </div>
       <pre id="contextPreviewBox" class="context-preview hidden" role="region" tabindex="0" aria-label="Предпросмотр извлечённого текста"></pre>
     </section>
 
-    <section id="settingsPanel" class="settings-panel hidden" aria-label="Настройки и справка">
+    <section id="settingsPanel" class="settings-panel hidden" aria-label="Настройки, MCP и справка">
       <div class="settings-grid">
         <label class="field">
           <span>Системная преамбула к промпту</span>
@@ -68,18 +84,33 @@
 
         <div class="field-row">
           <label class="field">
-            <span>Лимит символов на запрос</span>
+            <span>Лимит символов на 1 сообщение</span>
             <input id="maxCharsInput" type="number" min="4000" max="120000" step="2000" />
           </label>
-          <label class="checkbox-field">
-            <input id="timestampsCheckbox" type="checkbox" />
-            <span>Таймкоды YouTube</span>
+          <label class="field">
+            <span>Скорость озвучки (TTS)</span>
+            <select id="ttsRateSelect">
+              <option value="1">1.0× (обычная)</option>
+              <option value="1.2">1.2× (бодрая)</option>
+              <option value="1.45">1.45× (быстрая)</option>
+              <option value="1.75">1.75× (очень быстрая)</option>
+            </select>
           </label>
         </div>
 
         <label class="checkbox-field">
+          <input id="timestampsCheckbox" type="checkbox" />
+          <span>Сохранять таймкоды в транскрипте YouTube</span>
+        </label>
+
+        <label class="checkbox-field">
           <input id="bgTabCheckbox" type="checkbox" />
           <span>Не переключаться на вкладку ИИ (отправлять в фоне)</span>
+        </label>
+
+        <label class="checkbox-field">
+          <input id="autoCaptureCheckbox" type="checkbox" />
+          <span>Автоматически захватывать контекст при переходе на другую страницу</span>
         </label>
 
         <label class="checkbox-field">
@@ -91,6 +122,23 @@
           <span>URL для «Другой веб-чат»</span>
           <input id="customWebUrlInput" type="url" placeholder="https://www.perplexity.ai/" />
         </label>
+
+        <details class="nested-details">
+          <summary>MCP-серверы и агентность (встроенные + HTTP/SSE MCP)</summary>
+          <div class="nested-body">
+            <p class="muted-note">Встроенные инструменты (<code>search_context</code>, <code>read_context_chunk</code>, <code>fetch_url_text</code>) работают сразу при включённом тумблере <strong>🤖 MCP</strong>. Ниже можно добавить внешние HTTP/Streamable-HTTP MCP-серверы.</p>
+            <label class="field">
+              <span>Импорт MCP (URL, JSON или cURL)</span>
+              <textarea id="mcpImportInput" rows="2" placeholder='http://127.0.0.1:8775/mcp или {"mcpServers":{...}} или curl ...'></textarea>
+            </label>
+            <div class="field-row">
+              <input id="mcpCustomNameInput" type="text" placeholder="Название (необязательно)" />
+              <button id="addMcpBtn" class="mini-btn btn-accent-mini" type="button">+ Добавить и проверить</button>
+            </div>
+            <div id="mcpErrorBox" class="muted-error hidden"></div>
+            <div id="mcpServersList" class="mcp-list"></div>
+          </div>
+        </details>
 
         <details class="nested-details">
           <summary>Настройки прямого API (если выбран режим «Прямой API»)</summary>
@@ -117,12 +165,12 @@
         <details class="nested-details">
           <summary>О расширении и Справка</summary>
           <div class="nested-body help-copy">
-            <p><strong>WebAI Page &amp; YouTube Chat v1.0.0</strong> — автономное MV3-расширение без локального сервера и без посредников.</p>
+            <p><strong>WebAI Page &amp; YouTube Chat v1.1.0</strong> — автономное MV3-расширение без локального сервера.</p>
             <ul>
-              <li><strong>YouTube:</strong> берёт субтитры из <code>playerResponse</code> или раскрывает «Показать расшифровку» (включая fallback для <code>m.youtube.com</code>).</li>
-              <li><strong>Любая страница:</strong> извлекает основной текст, заголовки, <code>Shadow DOM</code> и доступные <code>iframe</code>.</li>
-              <li><strong>Веб-ИИ:</strong> использует ваши авторизованные вкладки DeepSeek, Claude, ChatGPT, Qwen, Gemini, Grok или произвольный веб-чат.</li>
-              <li><strong>Десктоп и Android:</strong> на ПК открывается боковая панель Chrome (и плавающая шторка по кнопке <code>◱</code>), в Titanium/Kiwi на Android — плавающая шторка поверх страницы.</li>
+              <li><strong>Вкладка ИИ:</strong> по умолчанию текст отправляется в уже открытую вкладку выбранного ИИ (или открывается новая). Можно переключить на «Всегда новый чат».</li>
+              <li><strong>Длинные видео:</strong> используйте <code>📋 Резюме всего</code> (автоматический Map-Reduce по частям) или <code>📎 .txt</code> (отправка всего транскрипта файлом).</li>
+              <li><strong>Озвучка и вложения:</strong> кнопка <code>🔊</code> читает ответ вслух, кнопка <code>📎</code> прикрепляет файлы прямо в веб-чат.</li>
+              <li><strong>MCP-агент:</strong> тумблер <code>🤖 MCP</code> включает вызов встроенных браузерных инструментов и подключённых HTTP/SSE MCP-серверов.</li>
             </ul>
           </div>
         </details>
@@ -141,17 +189,23 @@
 
     <main id="messagesList" class="messages" aria-label="Диалог">
       <div id="emptyState" class="empty-state">
-        <p>Откройте видео на YouTube или любую статью, нажмите <strong>Захватить</strong> или сразу выберите быстрый запрос:</p>
-        <div class="quick-prompts">
-          <button class="quick-btn" type="button" data-prompt="Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы.">📌 Саммари</button>
-          <button class="quick-btn" type="button" data-prompt="Составь таймкоды и оглавление по основным темам с краткими пояснениями.">⏱ Таймкоды</button>
-          <button class="quick-btn" type="button" data-prompt="Выдели спорные утверждения, скрытые допущения и слабые места аргументации.">🔍 Критика</button>
-          <button class="quick-btn" type="button" data-prompt="Объясни суть материала простыми словами и приведи 3 практических вывода.">💡 Просто</button>
-        </div>
+        <p>Откройте видео на YouTube или любую статью, нажмите <strong>Захватить</strong> или выберите быструю команду ниже — подсказки всегда доступны над полем ввода.</p>
       </div>
     </main>
 
+    <section class="quick-bar" aria-label="Быстрые подсказки">
+      <div class="quick-bar-head">
+        <span>Быстрые действия</span>
+        <button id="toggleQuickBarBtn" class="mini-btn" type="button" aria-expanded="true">Скрыть</button>
+      </div>
+      <div id="quickPromptsRow" class="quick-prompts"></div>
+    </section>
+
+    <div id="attachmentsBar" class="attachments-bar hidden" aria-label="Прикреплённые файлы"></div>
+
     <footer class="composer">
+      <input id="filePickerInput" type="file" multiple class="hidden" />
+      <button id="attachBtn" class="icon-btn" type="button" aria-label="Прикрепить файл" title="Прикрепить файл к сообщению">📎</button>
       <label class="sr-only" for="promptInput">Сообщение для ИИ</label>
       <textarea id="promptInput" rows="2" placeholder="Спросите о видео или странице…"></textarea>
       <button id="sendBtn" class="btn-send" type="button" aria-label="Отправить запрос">➤</button>
