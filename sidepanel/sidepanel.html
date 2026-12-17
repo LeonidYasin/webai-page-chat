@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebAI Page &amp; YouTube Chat</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">AI</span>
+        <div class="brand-text">
+          <h1>WebAI Chat</h1>
+          <p class="subtitle" id="tabSubtitle">Готов к работе</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="focusAiBtn" class="icon-btn" type="button" aria-label="Открыть вкладку выбранного ИИ" title="Открыть вкладку ИИ">↗</button>
+        <button id="toggleOverlayBtn" class="icon-btn" type="button" aria-label="Открыть или скрыть плавающую панель поверх страницы" title="Плавающая панель поверх страницы">◱</button>
+        <button id="newChatBtn" class="icon-btn" type="button" aria-label="Начать новый чат" title="Новый чат">↺</button>
+        <button id="settingsBtn" class="icon-btn" type="button" aria-label="Настройки и справка" title="Настройки и справка">⚙</button>
+      </div>
+    </header>
+
+    <section class="controls-bar" aria-label="Провайдер и источник контекста">
+      <div class="provider-row">
+        <label class="sr-only" for="providerSelect">ИИ-провайдер</label>
+        <select id="providerSelect" class="select-provider"></select>
+        <button id="captureBtn" class="btn-capture" type="button">Захватить</button>
+      </div>
+
+      <div class="mode-chips" role="group" aria-label="Режим контекста">
+        <button class="chip" type="button" data-mode="auto">Авто</button>
+        <button class="chip" type="button" data-mode="youtube">🎬 YouTube</button>
+        <button class="chip" type="button" data-mode="page">📄 Страница</button>
+        <button class="chip" type="button" data-mode="selection">✂️ Выделение</button>
+        <button class="chip" type="button" data-mode="none">💬 Без контекста</button>
+      </div>
+    </section>
+
+    <section id="contextCard" class="context-card hidden" aria-label="Извлечённый контекст">
+      <div class="context-head">
+        <div class="context-meta">
+          <strong id="contextTitle">Контекст не загружен</strong>
+          <span id="contextStats"></span>
+        </div>
+        <div class="context-tools">
+          <button id="copyCtxBtn" class="mini-btn" type="button" aria-label="Копировать контекст">📋</button>
+          <button id="exportMdBtn" class="mini-btn" type="button" aria-label="Сохранить контекст в Markdown">💾</button>
+          <button id="previewCtxBtn" class="mini-btn" type="button" aria-expanded="false" aria-controls="contextPreviewBox">👁</button>
+        </div>
+      </div>
+      <div id="chunkBar" class="chunk-bar hidden">
+        <span>Большой текст разбит на части:</span>
+        <div id="chunkButtons" class="chunk-buttons"></div>
+      </div>
+      <pre id="contextPreviewBox" class="context-preview hidden" role="region" tabindex="0" aria-label="Предпросмотр извлечённого текста"></pre>
+    </section>
+
+    <section id="settingsPanel" class="settings-panel hidden" aria-label="Настройки и справка">
+      <div class="settings-grid">
+        <label class="field">
+          <span>Системная преамбула к промпту</span>
+          <textarea id="sysInstructionInput" rows="2"></textarea>
+        </label>
+
+        <div class="field-row">
+          <label class="field">
+            <span>Лимит символов на запрос</span>
+            <input id="maxCharsInput" type="number" min="4000" max="120000" step="2000" />
+          </label>
+          <label class="checkbox-field">
+            <input id="timestampsCheckbox" type="checkbox" />
+            <span>Таймкоды YouTube</span>
+          </label>
+        </div>
+
+        <label class="checkbox-field">
+          <input id="bgTabCheckbox" type="checkbox" />
+          <span>Не переключаться на вкладку ИИ (отправлять в фоне)</span>
+        </label>
+
+        <label class="checkbox-field">
+          <input id="fabCheckbox" type="checkbox" />
+          <span>Показывать кнопку «💬 ИИ» на страницах</span>
+        </label>
+
+        <label class="field">
+          <span>URL для «Другой веб-чат»</span>
+          <input id="customWebUrlInput" type="url" placeholder="https://www.perplexity.ai/" />
+        </label>
+
+        <details class="nested-details">
+          <summary>Настройки прямого API (если выбран режим «Прямой API»)</summary>
+          <div class="nested-body">
+            <label class="field">
+              <span>API Base URL</span>
+              <input id="apiBaseUrlInput" type="url" placeholder="https://api.deepseek.com/v1" />
+            </label>
+            <label class="field">
+              <span>API Key (Bearer)</span>
+              <input id="apiKeyInput" type="password" placeholder="sk-..." />
+            </label>
+            <label class="field">
+              <span>Модель</span>
+              <input id="apiModelInput" type="text" placeholder="deepseek-chat" />
+            </label>
+          </div>
+        </details>
+
+        <div class="settings-actions">
+          <button id="saveSettingsBtn" class="btn-primary" type="button">Сохранить настройки</button>
+        </div>
+
+        <details class="nested-details">
+          <summary>О расширении и Справка</summary>
+          <div class="nested-body help-copy">
+            <p><strong>WebAI Page &amp; YouTube Chat v1.0.0</strong> — автономное MV3-расширение без локального сервера и без посредников.</p>
+            <ul>
+              <li><strong>YouTube:</strong> берёт субтитры из <code>playerResponse</code> или раскрывает «Показать расшифровку» (включая fallback для <code>m.youtube.com</code>).</li>
+              <li><strong>Любая страница:</strong> извлекает основной текст, заголовки, <code>Shadow DOM</code> и доступные <code>iframe</code>.</li>
+              <li><strong>Веб-ИИ:</strong> использует ваши авторизованные вкладки DeepSeek, Claude, ChatGPT, Qwen, Gemini, Grok или произвольный веб-чат.</li>
+              <li><strong>Десктоп и Android:</strong> на ПК открывается боковая панель Chrome (и плавающая шторка по кнопке <code>◱</code>), в Titanium/Kiwi на Android — плавающая шторка поверх страницы.</li>
+            </ul>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="statusText"></span>
+    </div>
+
+    <div id="errorBanner" class="error-banner hidden" role="alert">
+      <span id="errorText"></span>
+      <button id="errorOpenAiBtn" class="mini-btn hidden" type="button">Открыть вкладку ИИ</button>
+    </div>
+
+    <main id="messagesList" class="messages" aria-label="Диалог">
+      <div id="emptyState" class="empty-state">
+        <p>Откройте видео на YouTube или любую статью, нажмите <strong>Захватить</strong> или сразу выберите быстрый запрос:</p>
+        <div class="quick-prompts">
+          <button class="quick-btn" type="button" data-prompt="Сделай подробное структурированное саммари: главная мысль, ключевые тезисы и выводы.">📌 Саммари</button>
+          <button class="quick-btn" type="button" data-prompt="Составь таймкоды и оглавление по основным темам с краткими пояснениями.">⏱ Таймкоды</button>
+          <button class="quick-btn" type="button" data-prompt="Выдели спорные утверждения, скрытые допущения и слабые места аргументации.">🔍 Критика</button>
+          <button class="quick-btn" type="button" data-prompt="Объясни суть материала простыми словами и приведи 3 практических вывода.">💡 Просто</button>
+        </div>
+      </div>
+    </main>
+
+    <footer class="composer">
+      <label class="sr-only" for="promptInput">Сообщение для ИИ</label>
+      <textarea id="promptInput" rows="2" placeholder="Спросите о видео или странице…"></textarea>
+      <button id="sendBtn" class="btn-send" type="button" aria-label="Отправить запрос">➤</button>
+    </footer>
+  </div>
+
+  <script src="../src/markdown-dom.js"></script>
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>
