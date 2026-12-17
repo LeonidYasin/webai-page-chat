@@ -503,7 +503,8 @@ async function runWebAiPrompt(provider, fullPrompt, config, attachments = [], st
   await saveChatState({ statusText: `${provider.name} генерирует ответ…`, streamingText: "" });
 
   const startedAt = Date.now();
-  const maxWaitMs = 240000;
+  const maxWaitMs = 300000;
+  const firstTokenTimeoutMs = fullPrompt.length > 8000 ? 90000 : 45000;
   let lastText = "";
   let stableTicks = 0;
 
@@ -533,8 +534,22 @@ async function runWebAiPrompt(provider, fullPrompt, config, attachments = [], st
       if (!prog.isStreaming && stableTicks >= 3) {
         return lastText;
       }
-    } else if (!prog.isStreaming && Date.now() - startedAt > 25000 && !lastText) {
-      throw new Error(`${provider.name} не начал ответ за 25 сек. Проверьте вкладку ИИ.`);
+    } else {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      if (!lastText && elapsedSec >= 5) {
+        await saveChatState({
+          statusText: prog.isStreaming
+            ? `${provider.name} обдумывает запрос (${elapsedSec}с)…`
+            : `${provider.name} обрабатывает контекст (${elapsedSec}с)…`
+        });
+      }
+      if (!prog.isStreaming && Date.now() - startedAt > firstTokenTimeoutMs && !lastText) {
+        const timeoutErr = new Error(
+          `${provider.name} не начал ответ за ${Math.round(firstTokenTimeoutMs / 1000)} сек. Проверьте вкладку ИИ (возможно, вкладка уснула в фоне).`
+        );
+        timeoutErr.code = "open_ai_tab";
+        throw timeoutErr;
+      }
     }
   }
 

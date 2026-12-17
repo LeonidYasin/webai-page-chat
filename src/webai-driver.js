@@ -343,7 +343,7 @@ export async function domInjectAndSubmitPrompt(provider, promptText) {
     }
   }
 
-  await sleep(250);
+  await sleep(text.length > 5000 ? 450 : 250);
 
   let sendBtn = findSendButton(inputEl);
   let submittedVia = "";
@@ -572,6 +572,27 @@ export function domReadAssistantProgress(provider, preCount, preLastText) {
       }
     } catch (_) {}
     if (isStreaming) break;
+  }
+
+  if (!isStreaming) {
+    // Detect DeepSeek / Web AI Stop square (<svg><rect/></svg>) inside composer action buttons or busy spinners
+    const composer =
+      document.querySelector("textarea#chat-input")?.closest("div") ||
+      document.querySelector('textarea, div[contenteditable="true"]')?.closest("form, div[class*='input' i]");
+    if (composer) {
+      const actionBtns = composer.querySelectorAll('button, div[role="button"]');
+      for (const b of actionBtns) {
+        if (!isVisible(b)) continue;
+        if (b.querySelector("svg rect") && !b.querySelector('input[type="file"]')) {
+          isStreaming = true;
+          break;
+        }
+      }
+    }
+    if (!isStreaming) {
+      const busy = document.querySelector('[aria-busy="true"], [class*="ds-loading" i], [class*="typing-indicator" i]');
+      if (busy && isVisible(busy)) isStreaming = true;
+    }
   }
 
   if (!isStreaming && latestNode) {

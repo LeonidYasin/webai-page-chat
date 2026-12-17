@@ -32,7 +32,7 @@ function readPngDimensions(filePath) {
 test("manifest.json is valid MV3 with matching icons and sidePanel action", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.version, "1.2.1");
   assert.ok(!manifest.action?.default_popup, "action.default_popup must be omitted so chrome.action.onClicked fires");
   assert.ok(manifest.side_panel?.default_path);
   assert.ok(fs.existsSync(path.join(ROOT, manifest.side_panel.default_path)));
