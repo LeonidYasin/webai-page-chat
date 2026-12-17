@@ -11,6 +11,7 @@ const els = {
   settingsBtn: document.getElementById("settingsBtn"),
   providerSelect: document.getElementById("providerSelect"),
   agentToggleChip: document.getElementById("agentToggleChip"),
+  downloadVideoBtn: document.getElementById("downloadVideoBtn"),
   captureBtn: document.getElementById("captureBtn"),
   aiTabStatusText: document.getElementById("aiTabStatusText"),
   sessionPolicyBtn: document.getElementById("sessionPolicyBtn"),
@@ -571,6 +572,10 @@ function renderAll() {
   updateTopbarSubtitle();
 
   els.agentToggleChip.classList.toggle("active", !!cfg?.agentEnabled);
+  const canDlVideo =
+    !!localState.activeTab?.isSocialVideo ||
+    /facebook\.com|fb\.watch|instagram\.com|tiktok\.com|vk\.com/i.test(localState.activeTab?.url || "");
+  els.downloadVideoBtn.classList.toggle("hidden", !canDlVideo);
 
   const mode = cfg?.contextMode || "auto";
   for (const btn of els.modeChips) {
@@ -688,6 +693,19 @@ for (const chip of els.modeChips) {
 els.captureBtn.addEventListener("click", async () => {
   await sendBg({ action: "wchat_capture_context" });
   await refreshState(false);
+});
+
+els.downloadVideoBtn.addEventListener("click", async () => {
+  els.downloadVideoBtn.textContent = "⏳";
+  const res = await sendBg({ action: "wchat_download_video" }).catch(() => null);
+  if (res?.ok) {
+    els.downloadVideoBtn.textContent = "✓ MP4";
+    setTimeout(() => {
+      els.downloadVideoBtn.textContent = "📥 Видео";
+    }, 2000);
+  } else {
+    els.downloadVideoBtn.textContent = "📥 Видео";
+  }
 });
 
 els.refreshContextBtn.addEventListener("click", async () => {

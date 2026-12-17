@@ -1,5 +1,10 @@
 import { PROVIDERS, getProviderById, tabMatchesProvider, normalizeHttpUrl } from "./providers.js";
-import { domExtractYouTubeTranscript, domExtractPageContent } from "./extractors.js";
+import {
+  domExtractYouTubeTranscript,
+  domExtractPageContent,
+  domExtractSocialVideoCaptions,
+  domExtractDownloadableVideoUrl
+} from "./extractors.js";
 import {
   domCheckWebAiReady,
   domAttachFilesToWebAi,
@@ -144,6 +149,12 @@ function isYouTubeVideoUrl(url) {
   return /youtube\.com\/(watch|shorts\/)|youtu\.be\//i.test(String(url || ""));
 }
 
+function isSocialVideoUrl(url) {
+  return /instagram\.com\/(reel|reels|p|tv)\/|facebook\.com\/(reel|watch|share\/v|share\/r|.*\/videos)|fb\.watch\/|tiktok\.com\/|vk\.com\/(clip|video)/i.test(
+    String(url || "")
+  );
+}
+
 function isWebAiUrl(url) {
   if (!url) return false;
   return PROVIDERS.some((p) => p.kind === "web" && tabMatchesProvider(url, p));
@@ -246,12 +257,59 @@ async function captureContextFromTab(tabId = null, requestedMode = null, allowDe
   const rawMode = requestedMode || config.contextMode || "auto";
   let mode = rawMode;
   if (mode === "auto") {
-    mode = isYouTubeVideoUrl(tab.url) ? "youtube" : "page";
+    mode = isYouTubeVideoUrl(tab.url) ? "youtube" : isSocialVideoUrl(tab.url) ? "social_video" : "page";
   }
 
   if (mode === "none") {
     await saveChatState({ cachedContext: null, chunkIndex: 0, pageChangedNotice: null });
     return null;
+  }
+
+  if (mode === "social_video" || (mode === "youtube" && isSocialVideoUrl(tab.url))) {
+    await saveChatState({ statusText: "Ищу субтитры Reels / видео на странице…" });
+    const cap = await runInTab(
+      tab.id,
+      domExtractSocialVideoCaptions,
+      [{ includeTimestamps: config.includeTimestamps, maxChars: 350000 }],
+      "MAIN"
+    ).catch(() => null);
+
+    if (cap && cap.ok) {
+      const ctx = {
+        kind: "youtube_transcript",
+        url: cap.url,
+        title: cap.title,
+        language: cap.language || "",
+        totalChars: cap.totalChars,
+        segmentCount: cap.segmentCount || 0,
+        truncated: !!cap.truncated,
+        text: cap.text,
+        capturedAt: Date.now()
+      };
+      await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
+      return ctx;
+    }
+
+    // Fallback to post description/comments when no CC caption track exists (e.g. burned-in text)
+    const pg = await runInTab(tab.id, domExtractPageContent, [{ selectionOnly: false, maxChars: 350000 }], "ISOLATED").catch(() => null);
+    if (pg?.ok && pg.text) {
+      const ctx = {
+        kind: "page",
+        url: pg.url,
+        title: pg.title,
+        language: "",
+        totalChars: pg.totalChars,
+        segmentCount: pg.headings?.length || 0,
+        truncated: !!pg.truncated,
+        text: `[Примечание: текстовая дорожка субтитров у этого рилса/видео не найдена (возможно, текст вшит в кадр), извлечён текст со страницы]\n\n${pg.text}`,
+        capturedAt: Date.now()
+      };
+      await saveChatState({ cachedContext: ctx, chunkIndex: 0, statusText: "", lastError: "", pageChangedNotice: null });
+      return ctx;
+    }
+
+    await saveChatState({ cachedContext: null, chunkIndex: 0, statusText: "" });
+    throw new Error(cap?.error || "Не удалось найти субтитры или текст на странице рилса/видео.");
   }
 
   if (mode === "youtube") {
@@ -1062,7 +1120,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               homeUrl: p.homeUrl,
               recommendedMaxChars: p.recommendedMaxChars
             })),
-            activeTab: tab ? { id: tab.id, url: tab.url, title: tab.title, isYouTube: isYouTubeVideoUrl(tab.url) } : null,
+            activeTab: tab
+              ? {
+                  id: tab.id,
+                  url: tab.url,
+                  title: tab.title,
+                  isYouTube: isYouTubeVideoUrl(tab.url),
+                  isSocialVideo: isSocialVideoUrl(tab.url)
+                }
+              : null,
             totalChunks: chunks.length,
             builtinToolsCount: BUILTIN_TOOLS.length
           });
@@ -1221,6 +1287,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case "wchat_export_md": {
           const out = await exportContextMarkdown();
           sendResponse({ ok: true, result: out });
+          break;
+        }
+        case "wchat_download_video": {
+          const tab = await resolveContentTab(senderTabId);
+          if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+            throw new Error("Откройте страницу с видео (например Facebook Reels/Watch).");
+          }
+          await saveChatState({ statusText: "Ищу прямую ссылку на видео (.mp4)…", lastError: "" });
+          const res = await runInTab(tab.id, domExtractDownloadableVideoUrl, [], "MAIN");
+          if (!res || !res.ok || !res.url) {
+            await saveChatState({ statusText: "" });
+            throw new Error(res?.error || "Не удалось получить ссылку на видео.");
+          }
+          const dlId = await chrome.downloads.download({
+            url: res.url,
+            filename: `webai-chat/${res.filename}`,
+            saveAs: false
+          });
+          await saveChatState({ statusText: "" });
+          sendResponse({ ok: true, downloadId: dlId, filename: `webai-chat/${res.filename}`, quality: res.quality });
           break;
         }
         default:

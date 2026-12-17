@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import { PROVIDERS, getProviderById, tabMatchesProvider, normalizeHttpUrl } from "../src/providers.js";
-import { domExtractYouTubeTranscript } from "../src/extractors.js";
+import { domExtractYouTubeTranscript, domExtractSocialVideoCaptions, domExtractDownloadableVideoUrl } from "../src/extractors.js";
 import {
   splitTextIntoChunks,
   buildContextPrompt,
@@ -32,7 +32,7 @@ function readPngDimensions(filePath) {
 test("manifest.json is valid MV3 with matching icons and sidePanel action", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.1.2");
+  assert.equal(manifest.version, "1.2.0");
   assert.ok(!manifest.action?.default_popup, "action.default_popup must be omitted so chrome.action.onClicked fires");
   assert.ok(manifest.side_panel?.default_path);
   assert.ok(fs.existsSync(path.join(ROOT, manifest.side_panel.default_path)));
@@ -292,5 +292,82 @@ test("domExtractYouTubeTranscript recovers fresh Shorts playerResponse on SPA na
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
+  }
+});
+
+test("domExtractSocialVideoCaptions parses WebVTT from embedded Reels/Facebook subtitle URI", async () => {
+  const fnSource = domExtractSocialVideoCaptions.toString();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    globalThis.window = { location: { href: "https://www.facebook.com/reel/123456" } };
+    globalThis.document = {
+      title: "Demo Reel | Facebook",
+      documentElement: { lang: "ru" },
+      scripts: [
+        {
+          textContent: '{"video_subtitles_uri":"https:\\/\\/video.xx.fbcdn.net\\/subs.vtt?a=1\\u0026b=2"}'
+        }
+      ],
+      querySelectorAll: () => []
+    };
+    globalThis.fetch = async (url) => {
+      if (url === "https://video.xx.fbcdn.net/subs.vtt?a=1&b=2") {
+        return {
+          ok: true,
+          text: async () => "WEBVTT\n\n00:01.000 --> 00:03.500\nПервая фраза рилса\n\n00:04.000 --> 00:06.000\nВторая фраза"
+        };
+      }
+      return { ok: false, text: async () => "" };
+    };
+
+    const runner = new Function(`return (${fnSource})`)();
+    const res = await runner({ includeTimestamps: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.source, "embedded_caption_url");
+    assert.match(res.text, /\[00:01\] Первая фраза рилса/);
+    assert.match(res.text, /\[00:04\] Вторая фраза/);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("domExtractDownloadableVideoUrl prioritizes Facebook HD MP4 and detects blob-only MSE streams", () => {
+  const fnSource = domExtractDownloadableVideoUrl.toString();
+  const prevDocument = globalThis.document;
+
+  try {
+    globalThis.document = {
+      title: "AI Demo Reel | Facebook",
+      scripts: [
+        {
+          textContent:
+            '{"playable_url":"https:\\/\\/video.xx.fbcdn.net\\/sd.mp4?x=1\\u0026y=2","browser_native_hd_url":"https:\\/\\/video.xx.fbcdn.net\\/hd.mp4?x=1\\u0026y=2"}'
+        }
+      ],
+      querySelectorAll: () => []
+    };
+    const runner = new Function(`return (${fnSource})`)();
+    const hdRes = runner();
+    assert.equal(hdRes.ok, true);
+    assert.equal(hdRes.quality, "HD");
+    assert.equal(hdRes.url, "https://video.xx.fbcdn.net/hd.mp4?x=1&y=2");
+    assert.match(hdRes.filename, /\.mp4$/);
+
+    // Blob-only DASH stream check
+    globalThis.document = {
+      title: "DASH Stream | Facebook",
+      scripts: [],
+      querySelectorAll: () => [{ currentSrc: "blob:https://www.facebook.com/abc", src: "" }]
+    };
+    const blobRes = runner();
+    assert.equal(blobRes.ok, false);
+    assert.match(blobRes.error, /DASH\/MSE/);
+  } finally {
+    globalThis.document = prevDocument;
   }
 });

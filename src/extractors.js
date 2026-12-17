@@ -442,3 +442,286 @@ export function domExtractPageContent(options = {}) {
     text: clipped
   };
 }
+
+export async function domExtractSocialVideoCaptions(options = {}) {
+  const includeTimestamps = options.includeTimestamps !== false;
+  const maxChars = Math.max(2000, Number(options.maxChars) || 300000);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function unescapeUrlStr(raw) {
+    return String(raw || "")
+      .replace(/\\\//g, "/")
+      .replace(/\\u0026/gi, "&")
+      .replace(/\\u0025/gi, "%")
+      .replace(/\\u003d/gi, "=")
+      .replace(/&amp;/g, "&")
+      .trim();
+  }
+
+  function formatSec(totalSec) {
+    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function parseVttOrSrt(raw, withTs) {
+    const text = String(raw || "").replace(/\r\n/g, "\n").trim();
+    if (!text) return { text: "", count: 0 };
+    const lines = text.split("\n");
+    const out = [];
+    let currentTs = "";
+    let lastLine = "";
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line === "WEBVTT" || line.startsWith("Kind:") || line.startsWith("Language:") || line.startsWith("NOTE")) {
+        continue;
+      }
+      if (/^\d+$/.test(line)) continue;
+      const tsMatch = line.match(/^(\d{1,2}:)?(\d{2}:\d{2})[.,]\d{3}\s*-->/);
+      if (tsMatch) {
+        currentTs = tsMatch[1] ? `${tsMatch[1]}${tsMatch[2]}` : tsMatch[2];
+        continue;
+      }
+      const clean = line.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      if (!clean || clean === lastLine) continue;
+      lastLine = clean;
+      out.push(withTs && currentTs ? `[${currentTs}] ${clean}` : clean);
+    }
+    return {
+      text: out.join(withTs ? "\n" : " "),
+      count: out.length
+    };
+  }
+
+  async function tryFetchCaptionUrl(url) {
+    const cleanUrl = unescapeUrlStr(url);
+    if (!/^https?:\/\//i.test(cleanUrl)) return "";
+    for (const cred of ["same-origin", "omit"]) {
+      try {
+        const resp = await fetch(cleanUrl, { credentials: cred });
+        if (resp.ok) {
+          const txt = await resp.text();
+          if (txt && txt.trim().length > 10) return txt;
+        }
+      } catch (_) {}
+    }
+    return "";
+  }
+
+  let fullText = "";
+  let segmentCount = 0;
+  let source = "";
+  let language = document.documentElement.lang || "";
+
+  // 1. Check HTML5 <video> textTracks & <track> elements
+  const videos = Array.from(document.querySelectorAll("video"));
+  for (const v of videos) {
+    const tracks = Array.from(v.textTracks || []);
+    for (const tr of tracks) {
+      if (tr.kind && tr.kind !== "captions" && tr.kind !== "subtitles") continue;
+      if (tr.mode === "disabled") {
+        try {
+          tr.mode = "hidden";
+          await sleep(150);
+        } catch (_) {}
+      }
+      const cues = Array.from(tr.cues || []);
+      if (cues.length > 0) {
+        const lines = [];
+        let last = "";
+        for (const c of cues) {
+          const txt = String(c.text || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+          if (!txt || txt === last) continue;
+          last = txt;
+          lines.push(includeTimestamps ? `[${formatSec(c.startTime)}] ${txt}` : txt);
+        }
+        if (lines.length > 0) {
+          fullText = lines.join(includeTimestamps ? "\n" : " ");
+          segmentCount = lines.length;
+          language = tr.language || language;
+          source = "html5_textTracks";
+          break;
+        }
+      }
+    }
+    if (fullText) break;
+
+    const trackEls = Array.from(v.querySelectorAll('track[src]'));
+    for (const el of trackEls) {
+      const raw = await tryFetchCaptionUrl(el.src);
+      const parsed = parseVttOrSrt(raw, includeTimestamps);
+      if (parsed.text) {
+        fullText = parsed.text;
+        segmentCount = parsed.count;
+        language = el.srclang || language;
+        source = "html5_track_src";
+        break;
+      }
+    }
+    if (fullText) break;
+  }
+
+  // 2. Scan embedded JSON / scripts (Facebook, Instagram, TikTok, VK) for subtitle URLs
+  if (!fullText) {
+    const candidateUrls = [];
+    const seenUrls = new Set();
+    const keyPatterns = [
+      /"(?:video_subtitles_uri|subtitles_url|captions_url|subtitle_url|webvtt_url|Url)"\s*:\s*"(https?:[^"]+)"/gi,
+      /"(https?:[^"]+\.(?:vtt|srt)(?:\?[^"]*)?)"/gi
+    ];
+
+    for (const script of Array.from(document.scripts || [])) {
+      const content = script.textContent || "";
+      if (!content || content.length > 2500000) continue;
+      if (
+        !content.includes("subtitle") &&
+        !content.includes("caption") &&
+        !content.includes(".vtt") &&
+        !content.includes(".srt")
+      ) {
+        continue;
+      }
+      for (const re of keyPatterns) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(content)) !== null) {
+          const u = unescapeUrlStr(m[1]);
+          if (u && !seenUrls.has(u)) {
+            seenUrls.add(u);
+            candidateUrls.push(u);
+          }
+          if (candidateUrls.length >= 8) break;
+        }
+      }
+      if (candidateUrls.length >= 8) break;
+    }
+
+    for (const cu of candidateUrls) {
+      const raw = await tryFetchCaptionUrl(cu);
+      if (!raw) continue;
+      const parsed = parseVttOrSrt(raw, includeTimestamps);
+      if (parsed.text && parsed.text.length > 15) {
+        fullText = parsed.text;
+        segmentCount = parsed.count;
+        source = "embedded_caption_url";
+        break;
+      }
+    }
+  }
+
+  if (!fullText) {
+    return {
+      ok: false,
+      url: window.location.href,
+      title: document.title || "",
+      error: "На этой странице не найдена отдельная дорожка субтитров (возможно, текст вшит в само видео)."
+    };
+  }
+
+  const clipped = fullText.slice(0, maxChars);
+  return {
+    ok: true,
+    url: window.location.href,
+    title: document.title || "",
+    source,
+    language,
+    segmentCount,
+    totalChars: fullText.length,
+    truncated: fullText.length > clipped.length,
+    text: clipped
+  };
+}
+
+export function domExtractDownloadableVideoUrl() {
+  function unescapeUrlStr(raw) {
+    return String(raw || "")
+      .replace(/\\\//g, "/")
+      .replace(/\\u0026/gi, "&")
+      .replace(/\\u0025/gi, "%")
+      .replace(/\\u003d/gi, "=")
+      .replace(/&amp;/g, "&")
+      .trim();
+  }
+
+  function makeSlug(rawTitle) {
+    const clean = String(rawTitle || "video")
+      .toLowerCase()
+      .replace(/[^a-zа-яё0-9]+/gi, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    return `${clean || "facebook-video"}.mp4`;
+  }
+
+  const pageTitle = (document.title || "").replace(/\s*\|\s*Facebook$/i, "").trim();
+  const candidates = [];
+
+  // 1. Scan Facebook / Instagram / social JSON scripts for progressive MP4 URLs (HD prioritized)
+  const prioritizedPatterns = [
+    { quality: "HD", re: /"browser_native_hd_url"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "HD", re: /"playable_url_quality_hd"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "HD", re: /"hd_src_no_ratelimit"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "HD", re: /"hd_src"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "SD", re: /"browser_native_sd_url"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "SD", re: /"playable_url"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "SD", re: /"sd_src_no_ratelimit"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "SD", re: /"sd_src"\s*:\s*"(https?:[^"]+)"/gi },
+    { quality: "MP4", re: /"video_url"\s*:\s*"(https?:[^"]+)"/gi }
+  ];
+
+  for (const script of Array.from(document.scripts || [])) {
+    const content = script.textContent || "";
+    if (!content || content.length > 3000000) continue;
+    if (
+      !content.includes("playable_url") &&
+      !content.includes("browser_native_") &&
+      !content.includes("hd_src") &&
+      !content.includes("sd_src") &&
+      !content.includes("video_url")
+    ) {
+      continue;
+    }
+    for (const pat of prioritizedPatterns) {
+      pat.re.lastIndex = 0;
+      let m;
+      while ((m = pat.re.exec(content)) !== null) {
+        const u = unescapeUrlStr(m[1]);
+        if (/^https?:\/\//i.test(u) && !u.startsWith("blob:")) {
+          candidates.push({ url: u, quality: pat.quality });
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: direct <video src> or <source src> (not blob:)
+  let hasBlobVideo = false;
+  for (const v of Array.from(document.querySelectorAll("video"))) {
+    const src = v.currentSrc || v.src || v.querySelector("source[src]")?.src || "";
+    if (src.startsWith("blob:")) {
+      hasBlobVideo = true;
+      continue;
+    }
+    if (/^https?:\/\//i.test(src)) {
+      candidates.push({ url: src, quality: "DOM" });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      error: hasBlobVideo
+        ? "Это видео использует раздельный поток DASH/MSE (blob:) без прямой MP4-ссылки — браузерное расширение не может склеить отдельные видео- и аудио-сегменты без локального ffmpeg/yt-dlp."
+        : "На текущей странице не найдена прямая ссылка на видео (.mp4). Убедитесь, что видео открыто (или запущено воспроизведение)."
+    };
+  }
+
+  const best = candidates.find((c) => c.quality === "HD") || candidates[0];
+  return {
+    ok: true,
+    url: best.url,
+    quality: best.quality,
+    filename: makeSlug(pageTitle || "video"),
+    title: pageTitle || "Видео"
+  };
+}

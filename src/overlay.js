@@ -400,6 +400,7 @@
   const fabBtn = el("button", { type: "button", className: "fab", text: "💬 ИИ" });
   const providerSelect = el("select", { className: "select", "aria-label": "Провайдер ИИ" });
   const agentChip = el("button", { type: "button", className: "chip", text: "🤖 MCP" });
+  const downloadVideoBtn = el("button", { type: "button", className: "btn hidden", text: "📥 Видео", title: "Скачать видео (.mp4 с Facebook / Reels)" });
   const captureBtn = el("button", { type: "button", className: "btn btn-accent", text: "Захватить" });
   const collapseHdrBtn = el("button", { type: "button", className: "btn", text: "▲", title: "Свернуть шапку" });
   const focusAiBtn = el("button", { type: "button", className: "btn", text: "↗", title: "Открыть вкладку ИИ" });
@@ -488,7 +489,7 @@
     el(
       "div",
       { className: "controls" },
-      el("div", { className: "row" }, providerSelect, agentChip, captureBtn),
+      el("div", { className: "row" }, providerSelect, agentChip, downloadVideoBtn, captureBtn),
       aiTabStatusBar,
       el("div", { className: "row" }, ...modeButtons)
     ),
@@ -721,6 +722,8 @@
     }
     if (cfg?.providerId) providerSelect.value = cfg.providerId;
     agentChip.classList.toggle("active", !!cfg?.agentEnabled);
+    const showDl = /facebook\.com|fb\.watch|instagram\.com|tiktok\.com|vk\.com/i.test(window.location.href);
+    downloadVideoBtn.classList.toggle("hidden", !showDl);
 
     const tabSt = uiState.aiTabStatus;
     if (!tabSt || tabSt.kind === "api") {
@@ -962,6 +965,19 @@
   captureBtn.addEventListener("click", async () => {
     await sendBg({ action: "wchat_capture_context" });
     await refresh();
+  });
+
+  downloadVideoBtn.addEventListener("click", async () => {
+    downloadVideoBtn.textContent = "⏳";
+    const res = await sendBg({ action: "wchat_download_video" });
+    if (res?.ok) {
+      downloadVideoBtn.textContent = "✓ MP4";
+      setTimeout(() => {
+        downloadVideoBtn.textContent = "📥 Видео";
+      }, 2000);
+    } else {
+      downloadVideoBtn.textContent = "📥 Видео";
+    }
   });
 
   refreshCtxBtn.addEventListener("click", async () => {
